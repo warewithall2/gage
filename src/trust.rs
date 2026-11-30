@@ -825,6 +825,73 @@ fn add_with(
                  again under a name you choose"
         ));
     }
+    // The mirror image of the guard above, and it was missing until
+    // 2026-11-30. That guard stops a new key taking an existing NAME; nothing
+    // stopped an existing KEY being presented again with different material
+    // around it, and the two inserts below simply overwrote what was on
+    // file. So `<their signing key>.<my encryption key>` replaced their
+    // encryption half -- every later push to them was sealed to whoever
+    // supplied it -- and the same key under another name renamed them, which
+    // moves every `authority` grant made to the old name. Because
+    // `is_confirmed` checks the record against the key on file, the swap also
+    // voided their confirmation, and that drop from VERIFIED to UNCONFIRMED
+    // was the only sign anything had happened.
+    //
+    // The route that found it was MCP: `gage_pair_start` on the doctored
+    // token, then `gage_pair_confirm` with the pairs that call returned. For a
+    // FIRST add that echo is the accepted model, because it adds UNCONFIRMED.
+    // For a change it is worth nothing -- the caller supplied both the key and
+    // the echo -- so no option on this call authorises one: not an echo, not
+    // `same_machine`, not `reinstate`. A key change is a decision a human
+    // takes with its own command, and the deliberate path is the one that
+    // already exists: retire the key, then add it back with `--reinstate`,
+    // which nothing an agent can reach is able to pass. It comes back
+    // UNCONFIRMED, because nobody has compared the material now on file.
+    if let Some(held) = c.keys.get(&sign).cloned() {
+        if held != name {
+            return Err(format!(
+                "that key is already on your list as {held}. Adding it as {name} would \
+                 rename them, and `gage authority` matches grants by name, so anything \
+                 granted to {held} would move with it.\n  \
+                 If you mean to rename them: gage retire {held}, then \
+                 gage add {name} <key> --reinstate"
+            ));
+        }
+        match (c.box_keys.get(&sign), &boxpub) {
+            (Some(stored), Some(b)) if stored != b => {
+                return Err(format!(
+                    "{name} is already on your list with a different encryption key. Adding \
+                     this would replace it, so everything you seal to {name} from now on \
+                     would be readable by whoever holds the new one -- and it would undo \
+                     any comparison you made of their word-pairs.\n  \
+                     If they gave you this key themselves, check it with them over another \
+                     channel, then: gage retire {name}, then \
+                     gage add {name} <key> --reinstate, then gage confirm {name}\n  \
+                     If they did not, keep the key you have."
+                ));
+            }
+            // A contact with no encryption half -- one added from a request,
+            // or from before encryption existed -- gaining one by `add` is
+            // the same attack with nothing to swap out: whoever supplies the
+            // half chooses who mail to this person is sealed to, and what an
+            // earlier confirmation vouched for changes under it.
+            (None, Some(_)) => {
+                return Err(format!(
+                    "{name} is on your list with no encryption key on file. Adding one \
+                     decides who everything you seal to {name} can be read by, so it is not \
+                     something `add` does in passing.\n  \
+                     Check the key with them over another channel, then: \
+                     gage retire {name}, then gage add {name} <key> --reinstate, \
+                     then gage confirm {name}"
+                ));
+            }
+            // Identical, or a signing-only token for a contact whose
+            // encryption half is on file. The second has always kept that
+            // half (the insert below only runs on `Some`), so nothing on file
+            // changes and any confirmation still covers it.
+            _ => {}
+        }
+    }
     // A retirement and a decline are decisions a human took to narrow this
     // list, and undoing one is a bigger act than "add". Both used to be
     // cleared here with a `note:` line in the output -- so anything that
@@ -904,6 +971,12 @@ fn add_with(
             c.box_keys.insert(sign, b.clone());
             out.push(format!("added {name} (verify + encrypt)"));
         }
+        // Signing-only token, encryption half already on file and kept: the
+        // contact is sealable, and saying "verify only" would describe the
+        // token rather than the contact.
+        None if c.box_keys.contains_key(&sign) => out.push(format!(
+            "added {name} (verify + encrypt -- the encryption key already on file is kept)"
+        )),
         None => out.push(format!(
             "added {name} (verify only -- no encryption key, so you cannot seal to them)"
         )),

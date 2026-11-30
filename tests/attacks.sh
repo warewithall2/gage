@@ -409,7 +409,12 @@ want "$T/krot2" "ARRIVAL UNRECORDED"
 wantno "$T/krot2" "OKAPIFENCE"
 
 echo "sealing to a contact with no encryption key is refused, not downgraded"
-addc $T/a legacy "$(CTX_HOME=$T/c $CTX whoami | cut -f2 | cut -d. -f1)"
+# A key of its own. This used to borrow carol's signing key, and the relay
+# block below then added carol's full token under "carol" -- which worked only
+# because `add` silently renamed a listed key and attached an encryption half
+# to it, the replacement hole closed on 2026-11-30.
+CTX_HOME=$T/leghome $CTX init legacy >/dev/null 2>&1
+addc $T/a legacy "$(CTX_HOME=$T/leghome $CTX whoami | cut -f2 | cut -d. -f1)"
 CTX_HOME=$T/a $CTX seal "$T/sb" --to legacy --out "$T/nope.ctxb" > "$T/leg" 2>&1; code legacy $? 1
 want "$T/leg" "no encryption key"
 if [ -f "$T/nope.ctxb" ]; then bad "wrote an envelope despite refusing"; else ok; fi
@@ -2301,9 +2306,15 @@ want "$T/up4" "added peer"
 CTX_HOME=$T/ua $CTX contacts > "$T/upc2" 2>&1
 want "$T/upc2" "peer"
 # And it lands by the same path `ctx add` uses, so the same refusal applies.
+# This check used to want "ok":true -- it pinned the key under a second name,
+# which renamed "peer" to "peer2" and moved any grant made to "peer" with it.
+# Refused since 2026-11-30, and the list is left as it was.
 curl -s -X POST "${H[@]}" \
   -d "{\"label\":\"$blab\",\"name\":\"peer2\",\"fingerprint\":\"$ufp\"}" "$U/api/pair" > "$T/up5" 2>&1
-want "$T/up5" '"ok":true'
+wantno "$T/up5" '"ok":true'
+want "$T/up5" "already on your list as peer"
+CTX_HOME=$T/ua $CTX contacts > "$T/upc3" 2>&1
+wantno "$T/upc3" "peer2"
 
 kill $UIPID $UAPID $UBPID 2>/dev/null
 wait 2>/dev/null
