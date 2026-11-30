@@ -952,6 +952,57 @@ mod tests {
     }
 
     #[test]
+    fn every_tool_states_all_four_hint_annotations() {
+        // A tool with no annotations is read by a host as the worst case
+        // (writes, destructive, non-idempotent, open world), so all four are
+        // stated on every tool. The values are pinned here too: each one is a
+        // claim about what the handler does, and changing one should mean
+        // re-reading that handler, not just editing a literal.
+        let mut s = srv();
+        let v: Value = serde_json::from_str(
+            &s.handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        // (readOnly, destructive, idempotent, openWorld)
+        let want: HashMap<&str, [bool; 4]> = HashMap::from([
+            ("gage_identity", [false, false, true, false]),
+            ("gage_buddies", [false, false, true, false]),
+            ("gage_pair_start", [false, false, false, false]),
+            ("gage_pair_confirm", [false, true, true, false]),
+            ("gage_send", [false, true, false, false]),
+            ("gage_inbox", [true, false, true, false]),
+            ("gage_open", [true, false, true, false]),
+            ("gage_pull", [false, true, true, true]),
+            ("gage_push", [false, false, false, true]),
+        ]);
+        let tools = v["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), want.len(), "a tool without pinned hints");
+        let keys = [
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        ];
+        for t in tools {
+            let name = t["name"].as_str().unwrap();
+            let a = t["annotations"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{name} has no annotations object"));
+            assert_eq!(a.len(), keys.len(), "{name}: hints only, all four");
+            let got: Vec<bool> = keys
+                .iter()
+                .map(|k| {
+                    a.get(*k)
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or_else(|| panic!("{name}: {k} missing or not boolean"))
+                })
+                .collect();
+            assert_eq!(got, want[name], "{name}: hints changed");
+        }
+    }
+
+    #[test]
     fn the_pair_confirm_description_states_both_contract_and_limit() {
         let d = tool_list()
             .into_iter()
