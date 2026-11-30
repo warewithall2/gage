@@ -767,6 +767,27 @@ pub fn name_is_safe(name: &str) -> bool {
 }
 
 pub fn add_contact(name: &str, key: &str, opts: AddOpts) -> Result<Vec<String>, String> {
+    let (c, out) = add_with(name, key, opts, Contacts::load)?;
+    c.save().map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// `add_contact` with the list handed in rather than read from disk.
+///
+/// Every rule lives here and `add_contact` is only load-then-save around it,
+/// so the tests below drive the real guards against a list built in memory.
+/// The alternative was pointing `CTX_HOME` at a fixture, and that variable is
+/// process-global: `seal.rs`'s tests set it under their own lock, and a test
+/// here setting it under a different one would race them.
+///
+/// `load` is called only after the input checks pass, which keeps the order
+/// those checks promise -- nothing is read before a bad name is refused.
+fn add_with(
+    name: &str,
+    key: &str,
+    opts: AddOpts,
+    load: impl FnOnce() -> Contacts,
+) -> Result<(Contacts, Vec<String>), String> {
     // First, before any file is touched: a name is filed in the frame beside
     // `trust :` and `authorised :` lines, so it is validated exactly as the
     // viewer validates it. A caller that cannot reach the viewer -- MCP, the
@@ -786,7 +807,7 @@ pub fn add_contact(name: &str, key: &str, opts: AddOpts) -> Result<Vec<String>, 
     {
         return Err("that encryption key is not valid base64".to_string());
     }
-    let mut c = Contacts::load();
+    let mut c = load();
     // Adding an existing name under a DIFFERENT key used to just overwrite
     // it, which is key rotation performed by accident and with no record:
     // every bundle the old key signed turned into SENDER UNVERIFIABLE, and a
@@ -909,7 +930,6 @@ pub fn add_contact(name: &str, key: &str, opts: AddOpts) -> Result<Vec<String>, 
         let w = c.fingerprint_for(&k);
         c.confirm(&k, &w, "key generated on this machine", opts.seq)?;
     }
-    c.save().map_err(|e| e.to_string())?;
 
     // Shown AFTER the add, not before, because this is the step where a
     // person checks they added the key they meant to. An out-of-band
@@ -957,7 +977,7 @@ pub fn add_contact(name: &str, key: &str, opts: AddOpts) -> Result<Vec<String>, 
             }
         }
     }
-    Ok(out)
+    Ok((c, out))
 }
 
 #[cfg(test)]
