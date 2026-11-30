@@ -1026,6 +1026,204 @@ mod tests {
         assert!(e.contains("contact name"), "got: {e}");
     }
 
+    // The key-replacement attack, reproduced 2026-11-30. The name guard in
+    // `add_contact` refused an existing NAME under a different signing key,
+    // and nothing refused the mirror image: an existing SIGNING KEY presented
+    // with a different encryption half, or under a different name. An agent
+    // could call `gage_pair_start key=<victim sign>.<attacker box>`, echo
+    // back the pairs that call returned, and every later push to the victim
+    // was sealed to the attacker. The only visible trace was the victim
+    // dropping from VERIFIED to UNCONFIRMED.
+    const VSIGN: &str = "yomSmC3TalJ5IM+H0yvkhhWVab4ujiAVIQFR4WvdXiM=";
+    const VBOX: &str = "7amQkpwKszbeF801n5EzMRm4jQlx3BylW8c59lsDcX0=";
+    const ABOX: &str = "l+dikc3fpRS+Mxb/reOHzQ0mkTQ4zx0xTZedEUOMc3c=";
+    const NEWSIGN: &str = "mtOYZJonKHn9DENMa6Um8XeDIJWfDO43RksNOQJ+1Uk=";
+
+    /// `victim`, both halves on file, and confirmed by a human: the state an
+    /// ordinary working contact is in, and the one the attack degraded.
+    fn victim_confirmed() -> Contacts {
+        let mut c = Contacts::default();
+        c.keys.insert(VSIGN.into(), "victim".into());
+        c.box_keys.insert(VSIGN.into(), VBOX.into());
+        let fp = c.fingerprint_for(VSIGN);
+        c.confirm(VSIGN, &fp, "test", 1).unwrap();
+        assert_eq!(c.verdict(VSIGN, Some(1)), Trust::Known);
+        c
+    }
+
+    /// The fingerprint the attacker's token would show -- what
+    /// `gage_pair_start` hands back and an agent echoes.
+    fn fp_of(sign: &str, boxpub: &str) -> String {
+        crate::words::fingerprint_of(sign, Some(boxpub))
+    }
+
+    #[test]
+    fn a_listed_key_cannot_have_its_encryption_half_swapped() {
+        let attack = format!("{VSIGN}.{ABOX}");
+        // Every route into add_contact, including the ones a human takes: a
+        // change of key material is not something any of them do in passing.
+        let echo = fp_of(VSIGN, ABOX);
+        let routes: Vec<(&str, AddOpts)> = vec![
+            ("plain (gage add, viewer, MCP)", AddOpts::plain()),
+            (
+                "with an echo of the NEW key's pairs",
+                AddOpts {
+                    confirmed: Some(Confirmation {
+                        echo: &echo,
+                        how: "test",
+                    }),
+                    ..AddOpts::plain()
+                },
+            ),
+            (
+                "with --reinstate",
+                AddOpts {
+                    reinstate: true,
+                    ..AddOpts::plain()
+                },
+            ),
+            (
+                "with same_machine",
+                AddOpts {
+                    same_machine: true,
+                    ..AddOpts::plain()
+                },
+            ),
+        ];
+        for (route, opts) in routes {
+            let e = add_with("victim", &attack, opts, victim_confirmed)
+                .map(|_| ())
+                .unwrap_err();
+            assert!(
+                e.contains("different encryption key"),
+                "{route}: refusal does not say what it refused: {e}"
+            );
+            assert!(
+                e.contains("gage retire victim"),
+                "{route}: no path named: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_listed_key_cannot_be_renamed_by_adding_it_again() {
+        // Same key material, new name: `authority` matches grants by name, so
+        // this moved whatever was granted to "victim" onto "mallory".
+        let token = format!("{VSIGN}.{VBOX}");
+        let e = add_with("mallory", &token, AddOpts::plain(), victim_confirmed)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(e.contains("already on your list as victim"), "got: {e}");
+        // Rename and swap together is refused too, as a rename.
+        let attack = format!("{VSIGN}.{ABOX}");
+        assert!(add_with("mallory", &attack, AddOpts::plain(), victim_confirmed).is_err());
+        // And a signing-only token is no way round it.
+        assert!(add_with("mallory", VSIGN, AddOpts::plain(), victim_confirmed).is_err());
+    }
+
+    #[test]
+    fn an_identical_re_add_still_works_and_keeps_the_confirmation() {
+        let token = format!("{VSIGN}.{VBOX}");
+        let (c, out) = add_with("victim", &token, AddOpts::plain(), victim_confirmed).unwrap();
+        assert_eq!(c.keys.get(VSIGN).map(|s| s.as_str()), Some("victim"));
+        assert_eq!(c.box_keys.get(VSIGN).map(|s| s.as_str()), Some(VBOX));
+        assert!(c.is_confirmed(VSIGN));
+        assert!(
+            out.iter()
+                .any(|l| l.contains("added victim (verify + encrypt)"))
+        );
+    }
+
+    #[test]
+    fn a_first_time_add_still_works_and_confirms_nothing() {
+        let token = format!("{NEWSIGN}.{ABOX}");
+        let (c, _) = add_with("newbie", &token, AddOpts::plain(), victim_confirmed).unwrap();
+        assert_eq!(c.keys.get(NEWSIGN).map(|s| s.as_str()), Some("newbie"));
+        assert_eq!(c.box_keys.get(NEWSIGN).map(|s| s.as_str()), Some(ABOX));
+        assert!(!c.is_confirmed(NEWSIGN));
+        // The victim is untouched by an unrelated add.
+        assert!(c.is_confirmed(VSIGN));
+        // And with the pairs typed back, a first add still records the
+        // comparison, exactly as `gage pair --confirm` always has.
+        let echo = fp_of(NEWSIGN, ABOX);
+        let opts = AddOpts {
+            confirmed: Some(Confirmation {
+                echo: &echo,
+                how: "test",
+            }),
+            ..AddOpts::plain()
+        };
+        let (c, _) = add_with("newbie", &token, opts, Contacts::default).unwrap();
+        assert!(c.is_confirmed(NEWSIGN));
+    }
+
+    #[test]
+    fn edge_a_a_verify_only_contact_does_not_gain_an_encryption_half_by_add() {
+        // A contact added from a request carries no encryption key. Attaching
+        // one by `add` is the same attack with nothing to swap out: whoever
+        // supplies the half decides who mail to this person is sealed to, and
+        // what any earlier confirmation vouched for changes under it.
+        let verify_only = || {
+            let mut c = Contacts::default();
+            c.keys.insert(VSIGN.into(), "victim".into());
+            let fp = c.fingerprint_for(VSIGN);
+            c.confirm(VSIGN, &fp, "test", 1).unwrap();
+            c
+        };
+        let e = add_with(
+            "victim",
+            &format!("{VSIGN}.{ABOX}"),
+            AddOpts::plain(),
+            verify_only,
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert!(e.contains("no encryption key on file"), "got: {e}");
+        // Re-adding it as it stands is still fine.
+        let (c, _) = add_with("victim", VSIGN, AddOpts::plain(), verify_only).unwrap();
+        assert!(c.is_confirmed(VSIGN));
+        assert!(!c.box_keys.contains_key(VSIGN));
+    }
+
+    #[test]
+    fn edge_b_a_signing_only_re_add_keeps_the_encryption_half_on_file() {
+        // Today's behaviour, kept: an add without an encryption half never
+        // removed the one on file, so nothing changes and the confirmation
+        // still covers the key. The output says so instead of "verify only",
+        // which described the token rather than the contact.
+        let (c, out) = add_with("victim", VSIGN, AddOpts::plain(), victim_confirmed).unwrap();
+        assert_eq!(c.box_keys.get(VSIGN).map(|s| s.as_str()), Some(VBOX));
+        assert!(c.is_confirmed(VSIGN));
+        assert!(
+            !out.iter().any(|l| l.contains("verify only")),
+            "said verify-only for a sealable contact: {out:?}"
+        );
+    }
+
+    #[test]
+    fn edge_c_an_echo_confirms_an_unchanged_key_and_nothing_else() {
+        // Listed, unconfirmed, re-paired with the pairs typed back: that is
+        // `gage pair --confirm` on someone already on the list, and it records
+        // the comparison as it always has. What it cannot do is carry a key
+        // change in with it -- see the swap test, which echoes the NEW pairs.
+        let unconfirmed = || {
+            let mut c = Contacts::default();
+            c.keys.insert(VSIGN.into(), "victim".into());
+            c.box_keys.insert(VSIGN.into(), VBOX.into());
+            c
+        };
+        let echo = fp_of(VSIGN, VBOX);
+        let opts = AddOpts {
+            confirmed: Some(Confirmation {
+                echo: &echo,
+                how: "test",
+            }),
+            ..AddOpts::plain()
+        };
+        let (c, _) = add_with("victim", &format!("{VSIGN}.{VBOX}"), opts, unconfirmed).unwrap();
+        assert!(c.is_confirmed(VSIGN));
+    }
+
     #[test]
     fn a_retired_key_covers_only_what_was_here_first() {
         let c = with_retired(false);
