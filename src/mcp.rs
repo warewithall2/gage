@@ -608,6 +608,15 @@ fn tool_list() -> Vec<Value> {
                             word-pairs the key derives. The word-pairs are what a colleague \
                             reads back to you to confirm the key is yours.",
             "inputSchema": s(json!({"type":"object","properties":{},"additionalProperties":false})),
+            // Not read-only: `Identity::load` upgrades a legacy v1 identity.key in
+            // place, adding an encryption key. Additive, keeps the signing key, and
+            // a no-op on every later call.
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+            },
         }),
         json!({
             "name": "gage_buddies",
@@ -616,6 +625,15 @@ fn tool_list() -> Vec<Value> {
                             A key being on this list is the only thing that makes a later \
                             SENDER VERIFIED mean anything.",
             "inputSchema": s(json!({"type":"object","properties":{},"additionalProperties":false})),
+            // Not read-only: `ui::buddies_json` calls `routes::observe_inbox`, which
+            // writes arrival witnesses to state.json and the journal. Additive and
+            // deduplicated, so a repeat call writes nothing new.
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+            },
         }),
         json!({
             "name": "gage_pair_start",
@@ -625,6 +643,15 @@ fn tool_list() -> Vec<Value> {
                 "handle":{"type":"string","description":"a word-pair label from this network"},
                 "name":{"type":"string","description":"what to call them on your list"}
             },"additionalProperties":false})),
+            // Writes no file, but mints a pending pairing in this session that
+            // gage_pair_confirm consumes. A `handle` is looked up in nearby.json, a
+            // local file `gage lan` writes; this call makes no network request.
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+            },
         }),
         json!({
             "name": "gage_pair_confirm",
@@ -634,6 +661,16 @@ fn tool_list() -> Vec<Value> {
                 "echo":{"type":"string","description":"the four word-pairs, read back"},
                 "name":{"type":"string","description":"what to call them on your list"}
             },"required":["pairing_id","echo"],"additionalProperties":false})),
+            // Destructive: `trust::add_contact` inserts into `keys` and `box_keys`
+            // without checking for a key already listed, so it can rename an
+            // existing contact or replace its encryption key (which also voids its
+            // confirmation). A repeat call finds the pairing consumed and refuses.
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": true,
+                "openWorldHint": false,
+            },
         }),
         json!({
             "name": "gage_send",
@@ -669,6 +706,15 @@ fn tool_list() -> Vec<Value> {
                 "expires":{"type":"string","description":"the expiry as an instant instead of a window: RFC 3339 with a zone, e.g. 2026-11-09T09:00:00Z. One of this and ttl, never both"},
                 "context":{"type":"string","description":"the task or run this is for, e.g. a ticket id or \"build run 12\". Not secret and not an authorisation -- it is what lets the recipient notice a handoff from a run that is over"}
             },"required":["to"],"additionalProperties":false})),
+            // Destructive: with `out` naming an existing directory, `bundle::create`
+            // overwrites manifest.json, manifest.sig and same-named items in it.
+            // Each call builds a new bundle. Local routes are directories here.
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": false,
+            },
         }),
         json!({
             "name": "gage_inbox",
@@ -691,6 +737,12 @@ fn tool_list() -> Vec<Value> {
             "inputSchema": s(json!({"type":"object","properties":{
                 "all":{"type":"boolean","description":"include already-accepted bundles"}
             },"additionalProperties":false})),
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+            },
         }),
         json!({
             "name": "gage_open",
@@ -717,6 +769,12 @@ fn tool_list() -> Vec<Value> {
                 "dir":{"type":"string","description":"a bundle directory"},
                 "reveal":{"type":"boolean","description":"REFUSED over MCP, and the refusal tells your user the command to run themselves. Kept in this schema so an agent that tries it gets the explanation instead of a silent no-op"}
             },"additionalProperties":false})),
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+            },
         }),
         json!({
             "name": "gage_pull",
@@ -724,6 +782,16 @@ fn tool_list() -> Vec<Value> {
                             Separate from gage_inbox because the CLI separates them: pulling \
                             is a network round-trip, listing is local.",
             "inputSchema": s(json!({"type":"object","properties":{},"additionalProperties":false})),
+            // Destructive: the fetch asks the relay to delete what it returns, and
+            // an envelope this side then refuses or fails to stage is gone from the
+            // relay without a local copy. Repeats do not duplicate: delivered mail
+            // is off the relay and staging skips a bundle already here.
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": true,
+                "openWorldHint": true,
+            },
         }),
         json!({
             "name": "gage_push",
@@ -736,6 +804,14 @@ fn tool_list() -> Vec<Value> {
                 "to":{"type":"string"},
                 "confirm":{"type":"boolean","description":"must be true; states that you meant to send this off the machine"}
             },"required":["dir","to"],"additionalProperties":false})),
+            // The relay stores each envelope under a fresh name and never evicts,
+            // so a repeat push stores a second copy.
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": true,
+            },
         }),
     ]
 }
