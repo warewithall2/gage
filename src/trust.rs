@@ -1297,6 +1297,100 @@ mod tests {
         assert!(c.is_confirmed(VSIGN));
     }
 
+    // H1, found by the cross-audit of the key-replacement fix. `split_key`
+    // trimmed the token as a whole and never each half, so `<VSIGN> .<ABOX>`
+    // filed the signing key WITH its space: the guard above looked that
+    // string up exactly, missed the victim, and filed a second entry for the
+    // victim's own key sealing to the attacker -- while `fingerprint_for`
+    // and `is_confirmed` trimmed, so it showed the victim's word-pairs and
+    // read as confirmed. Space, tab and newline, either half, either side of
+    // the dot.
+    const PADS: [&str; 3] = [" ", "\t", "\n"];
+
+    #[test]
+    fn h1_a_padded_signing_half_files_no_second_entry_for_a_listed_key() {
+        for p in PADS {
+            for name in ["mallory", "victim"] {
+                for token in [
+                    format!("{VSIGN}{p}.{ABOX}"),
+                    format!("{VSIGN}.{p}{ABOX}"),
+                    format!("{VSIGN}{p}.{p}{ABOX}"),
+                ] {
+                    // Refused whatever the caller vouches for.
+                    let echo = fp_of(VSIGN, VBOX);
+                    for opts in [
+                        AddOpts::plain(),
+                        AddOpts {
+                            confirmed: Some(Confirmation {
+                                echo: &echo,
+                                how: "test",
+                            }),
+                            ..AddOpts::plain()
+                        },
+                        AddOpts {
+                            reinstate: true,
+                            ..AddOpts::plain()
+                        },
+                    ] {
+                        let r = add_with(name, &token, opts, victim_confirmed);
+                        assert!(r.is_err(), "{name} {token:?} was filed");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn h1_a_new_key_is_filed_only_exactly_as_gage_prints_it() {
+        for p in PADS {
+            for token in [
+                format!("{NEWSIGN}{p}.{ABOX}"),
+                format!("{NEWSIGN}.{p}{ABOX}"),
+                format!("{NEWSIGN}{p}{p}.{ABOX}"),
+            ] {
+                let r = add_with("newbie", &token, AddOpts::plain(), Contacts::default);
+                assert!(r.is_err(), "{token:?} was filed");
+            }
+            // Whitespace round the token as a whole is a paste, not a doctored
+            // key, and what is filed is the two halves exactly.
+            let token = format!("{p}{p}{NEWSIGN}.{ABOX}{p}");
+            let (c, _) = add_with("newbie", &token, AddOpts::plain(), Contacts::default).unwrap();
+            assert_eq!(c.keys.get(NEWSIGN).map(|s| s.as_str()), Some("newbie"));
+            assert_eq!(c.box_keys.get(NEWSIGN).map(|s| s.as_str()), Some(ABOX));
+            assert_eq!(c.keys.len(), 1);
+        }
+    }
+
+    #[test]
+    fn h1_every_lookup_by_key_reads_one_entry_whatever_the_padding() {
+        for p in PADS {
+            let padded = format!("{VSIGN}{p}");
+            // Confirming through a padded key records it against the listed
+            // key, never beside it.
+            let mut c = victim_confirmed();
+            c.confirmed.clear();
+            c.confirm(&padded, &fp_of(VSIGN, VBOX), "test", 2).unwrap();
+            assert!(c.confirmed.contains_key(VSIGN), "{p:?}");
+            assert_eq!(c.confirmed.len(), 1, "{p:?}");
+            // Retiring through a padded key retires the listed one.
+            let mut c = victim_confirmed();
+            assert!(c.retire(&padded, "2026-11-30T00:00:00Z", 3, false, None));
+            assert!(!c.keys.contains_key(VSIGN) && !c.box_keys.contains_key(VSIGN));
+            assert!(c.retired.contains_key(VSIGN));
+            // ...and its name is still found through padding.
+            assert_eq!(c.name_any(&padded), Some("victim"));
+            // Declining a listed key through padding is the same refusal as
+            // declining it without.
+            let mut c = victim_confirmed();
+            assert!(c.decline(&padded, 4).is_err(), "{p:?}");
+            assert!(c.declined.is_empty());
+            // Declining an unlisted one files it unpadded.
+            let mut c = Contacts::default();
+            assert!(c.decline(&format!("{NEWSIGN}{p}"), 5).unwrap());
+            assert!(c.declined.contains_key(NEWSIGN));
+        }
+    }
+
     #[test]
     fn a_retired_key_covers_only_what_was_here_first() {
         let c = with_retired(false);
