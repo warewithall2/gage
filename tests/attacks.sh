@@ -3260,6 +3260,11 @@ blpost /api/connect "{\"key\":\"$D3S\",\"name\":\"\",\"confirm\":\"$BLWANT\"}" >
 want "$T/bl4" "$BLFP"
 blpost /api/connect "{\"key\":\"$D3S\",\"name\":\"three\",\"confirm\":\"$BLWANT\"}" > "$T/bl5"
 want "$T/bl5" '"ok":true'
+# A contact added from a request has no encryption half, and the remedy it is
+# offered must be one that works: "add it over this entry" is refused since
+# the key-replacement fix, so the hint names retire -> reinstate -> confirm.
+wantno "$T/bl5" "over this entry"
+want "$T/bl5" "gage retire three, then gage add three <token> --reinstate, then gage confirm three"
 blget > "$T/bl6"
 if python3 - "$T/bl6" <<'PY4'
 import json,sys

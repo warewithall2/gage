@@ -1701,11 +1701,20 @@ fn connect_from_ui(body: &str) -> Result<Vec<String>, (&'static str, String)> {
     if contacts.box_key_for(&key).is_none() {
         // `add_contact` already says "verify only". This adds the remedy,
         // which is the part a person cannot work out from the statement.
-        out.push(
+        //
+        // It used to say "add it over this entry, or pair on the network".
+        // Since the key-replacement fix both of those are refused for a key
+        // already on the list -- giving a listed contact an encryption half
+        // decides who can read what you seal to them, so it is a deliberate
+        // act -- and the advice led straight into the refusal. This names the
+        // path that works, which is a terminal one: the viewer has no retire.
+        let n = crate::manifest::shell_word(&name);
+        out.push(format!(
             "to seal mail to them as well, get their `gage whoami` token \
-             (signpub.boxpub) and add it over this entry, or pair on the network."
-                .to_string(),
-        );
+             (signpub.boxpub), check it with them over another channel, then in a \
+             terminal: gage retire {n}, then gage add {n} <token> --reinstate, then \
+             gage confirm {n}."
+        ));
     }
     Ok(out)
 }
