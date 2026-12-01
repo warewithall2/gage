@@ -182,14 +182,86 @@ pub fn add_line(handle: &str, full_key: &str) -> String {
     )
 }
 
-/// Split a `signpub.boxpub` token. The signing key alone is still accepted,
-/// because contacts added before encryption existed only have that one -- they
-/// can be verified but not sealed to.
+/// The one normalisation every contact lookup applies to a key half.
+///
+/// Every reader of `contacts.json` by key goes through this, and nothing
+/// else: `knows`, `fingerprint_for`, `is_confirmed`, the encryption-key
+/// lookup behind `seal` and `fingerprint`, the `add` guard. They used to
+/// disagree -- some trimmed, some looked a string up exactly -- and that
+/// disagreement was H1: `<victim sign><SPACE>` missed the victim in the
+/// exact lookups and hit them in the trimming ones, so one stored entry
+/// was read as two different contacts depending on who asked.
+///
+/// Trimming is the right rule because it is a no-op on every key gage has
+/// ever written: those are standard base64, which has no whitespace in it.
+/// A canonical key is a fixed point, so no existing contact moves.
+pub fn norm_key(k: &str) -> &str {
+    k.trim()
+}
+
+/// Is this key half exactly as gage writes it, so it may be FILED?
+///
+/// Standard base64 that decodes, with no whitespace anywhere. That is the
+/// whole of "canonical", because the decoder is the strict standard engine:
+/// padding is required and trailing bits must be zero, so each byte string
+/// has exactly one accepted spelling. Whitespace is the only alias it ever
+/// tolerated, and only because `b64_decode_ok` trims before decoding.
+pub fn key_half_is_canonical(k: &str) -> bool {
+    !k.is_empty() && !k.chars().any(char::is_whitespace) && crate::bundle::b64_decode_ok(k)
+}
+
+/// Split a `signpub.boxpub` token for LOOKING UP a key. The signing key alone
+/// is still accepted, because contacts added before encryption existed only
+/// have that one -- they can be verified but not sealed to.
+///
+/// Each half goes through [`norm_key`], so a lookup from a padded token reads
+/// the same entry an unpadded one does. Never use this to decide what to
+/// file: that is [`split_key_to_file`], which refuses instead.
 pub fn split_key(token: &str) -> (String, Option<String>) {
-    match token.trim().split_once('.') {
-        Some((a, b)) if !b.is_empty() => (a.to_string(), Some(b.to_string())),
-        _ => (token.trim().to_string(), None),
+    let t = token.trim();
+    match t.split_once('.') {
+        Some((a, b)) if !norm_key(b).is_empty() => {
+            (norm_key(a).to_string(), Some(norm_key(b).to_string()))
+        }
+        _ => (t.to_string(), None),
     }
+}
+
+/// Split a token that is about to be written to the contact list, refusing
+/// any half that is not canonical rather than cleaning it up.
+///
+/// Whitespace round the WHOLE token is a paste (a trailing newline, spaces
+/// from a chat) and is dropped. Whitespace INSIDE it -- either side of the
+/// dot -- is never something gage printed, so the token was edited, and the
+/// one known reason to edit it is H1: a signing key with a space after it
+/// filed a second entry for a contact you already had. Refusing names the
+/// problem; quietly trimming would accept a doctored token as though it were
+/// the real one.
+pub fn split_key_to_file(token: &str) -> Result<(String, Option<String>), String> {
+    let t = token.trim();
+    let (sign, boxpub) = match t.split_once('.') {
+        Some((a, b)) => (a, Some(b)),
+        None => (t, None),
+    };
+    let check = |half: &str, what: &str| -> Result<(), String> {
+        if half.chars().any(char::is_whitespace) {
+            return Err(format!(
+                "that {what} has whitespace inside it. gage never prints a key that way, \
+                 so the token was changed after it was copied -- and a padded key is how a \
+                 second entry for someone already on your list gets filed. Ask them for \
+                 their `gage whoami` line again and paste it whole."
+            ));
+        }
+        if !key_half_is_canonical(half) {
+            return Err(format!("that {what} is not valid base64"));
+        }
+        Ok(())
+    };
+    check(sign, "signing key")?;
+    if let Some(b) = boxpub {
+        check(b, "encryption key")?;
+    }
+    Ok((sign.to_string(), boxpub.map(str::to_string)))
 }
 
 fn urandom32() -> std::io::Result<[u8; 32]> {

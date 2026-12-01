@@ -171,6 +171,16 @@ knows its own word-pairs and can quote them in the very message asking to be
 trusted. Nothing gage prints can tell the difference between "the other
 machine's screen" and "the sender's own claim".
 
+**An agent must not:** change a contact's key or name. `gage add` refuses a
+key already on the list when it comes with a different encryption half, under
+a different name, or with whitespace inside it, and the refusal names the way
+round it — `gage retire NAME`, then `gage add NAME <key> --reinstate`, then
+`gage confirm NAME`. That path belongs to the user, after they have checked
+the new key with the person over another channel. Never retire a contact and
+never pass `--reinstate` to change a key or a name; surface the refusal to the
+user instead. MCP cannot pass `--reinstate` at all; an agent with a shell can,
+and only this rule stops it.
+
 So an unattended pipeline has exactly two honest options: run with keys a human
 confirmed earlier, or treat everything as `SENDER NOT ON YOUR LIST` and report
 rather than act. `gage add` on an unconfirmed key is not a shortcut — it is

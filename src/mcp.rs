@@ -252,8 +252,15 @@ impl Server {
 
             "gage_pair_start" => {
                 let (sign, boxpub, hint) = if let Some(k) = opt_str(a, "key") {
-                    let (s, b) = crate::identity::split_key(&k);
-                    if !crate::ui::is_a_key(&s) {
+                    // The rule `add_contact` files by, applied here so a
+                    // padded half (H1) is refused before a pairing is even
+                    // pending, and so the encryption half is held to the
+                    // key shape too -- it used to be passed through unchecked.
+                    let (s, b) = crate::identity::split_key_to_file(&k)
+                        .map_err(|e| ToolError::Refused(crate::manifest::one_line(&e)))?;
+                    if !crate::ui::is_a_key(&s)
+                        || b.as_deref().is_some_and(|b| !crate::ui::is_a_key(b))
+                    {
                         return Err(ToolError::Refused(format!(
                             "that is not a gage key: {}",
                             crate::manifest::one_line(&k)

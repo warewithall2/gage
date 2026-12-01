@@ -830,7 +830,7 @@ fn parse_invite(body: &str) -> Result<String, (&'static str, String)> {
         ));
     }
     let contacts = crate::trust::Contacts::load();
-    if let Some(n) = contacts.keys.get(&sign) {
+    if let Some(n) = contacts.name_for(&sign) {
         return Err((
             "409 Conflict",
             format!("that key is already on your list as {n}"),
@@ -1030,7 +1030,7 @@ pub fn buddies_json() -> String {
             // encryption key for them -- i.e. that mail CAN be left. It is
             // not evidence about them at all, and the first version listed
             // it beside two flags that are.
-            "can_leave_mail": relay.is_some() && contacts.box_keys.contains_key(key),
+            "can_leave_mail": relay.is_some() && contacts.box_key_for(key).is_some(),
         })
     };
 
@@ -1061,7 +1061,7 @@ pub fn buddies_json() -> String {
                 // fingerprint above for a sealable contact, so the page must
                 // not present it as one.
                 "label": crate::words::label(k),
-                "sealable": contacts.box_keys.contains_key(k),
+                "sealable": contacts.box_key_for(k).is_some(),
                 // Whether anybody ever compared this key out of band, which
                 // is the difference between SENDER VERIFIED and SENDER ON
                 // YOUR LIST, UNCONFIRMED.
@@ -1141,7 +1141,7 @@ pub fn buddies_json() -> String {
     // is carried so that moving them off this list cannot bury a message.
     let agents_on_list: Vec<serde_json::Value> = agent_keys
         .iter()
-        .filter(|(k, _)| contacts.keys.contains_key(*k))
+        .filter(|(k, _)| contacts.knows(k))
         .map(|(k, name)| {
             serde_json::json!({
                 "name": name,
@@ -1654,7 +1654,7 @@ fn connect_from_ui(body: &str) -> Result<Vec<String>, (&'static str, String)> {
         ));
     }
     let contacts = crate::trust::Contacts::load();
-    if let Some(n) = contacts.keys.get(&key) {
+    if let Some(n) = contacts.name_for(&key) {
         return Err((
             "409 Conflict",
             format!("that key is already on your list as {n}"),
@@ -1677,10 +1677,7 @@ fn connect_from_ui(body: &str) -> Result<Vec<String>, (&'static str, String)> {
         ));
     }
     if reveal_only {
-        return Ok(vec![
-            "reveal".to_string(),
-            crate::words::fingerprint_of(&key, contacts.box_keys.get(&key).map(|s| s.as_str())),
-        ]);
+        return Ok(vec!["reveal".to_string(), contacts.fingerprint_for(&key)]);
     }
     // Only the signing key, unless one is already on file.
     //
@@ -1691,7 +1688,7 @@ fn connect_from_ui(body: &str) -> Result<Vec<String>, (&'static str, String)> {
     // always supported for contacts predating encryption. The asymmetry with
     // LAN pairing, where both halves are announced, is worth saying out loud
     // rather than papering over, so the result does.
-    let token = match contacts.box_keys.get(&key) {
+    let token = match contacts.box_key_for(&key) {
         Some(b) => format!("{key}.{b}"),
         None => key.clone(),
     };
@@ -1701,14 +1698,23 @@ fn connect_from_ui(body: &str) -> Result<Vec<String>, (&'static str, String)> {
     // person is pointed at the step that records one.
     let mut out = crate::trust::add_contact(&name, &token, crate::trust::AddOpts::plain())
         .map_err(|e| ("400 Bad Request", e))?;
-    if !contacts.box_keys.contains_key(&key) {
+    if contacts.box_key_for(&key).is_none() {
         // `add_contact` already says "verify only". This adds the remedy,
         // which is the part a person cannot work out from the statement.
-        out.push(
+        //
+        // It used to say "add it over this entry, or pair on the network".
+        // Since the key-replacement fix both of those are refused for a key
+        // already on the list -- giving a listed contact an encryption half
+        // decides who can read what you seal to them, so it is a deliberate
+        // act -- and the advice led straight into the refusal. This names the
+        // path that works, which is a terminal one: the viewer has no retire.
+        let n = crate::manifest::shell_word(&name);
+        out.push(format!(
             "to seal mail to them as well, get their `gage whoami` token \
-             (signpub.boxpub) and add it over this entry, or pair on the network."
-                .to_string(),
-        );
+             (signpub.boxpub), check it with them over another channel, then in a \
+             terminal: gage retire {n}, then gage add {n} <token> --reinstate, then \
+             gage confirm {n}."
+        ));
     }
     Ok(out)
 }

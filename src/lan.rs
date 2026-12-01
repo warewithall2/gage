@@ -1241,10 +1241,9 @@ pub fn hand_over(dir: &std::path::Path, who: &str) -> Result<Vec<String>, String
                 )
             })?;
             let boxpub = c
-                .box_keys
-                .get(&sign)
+                .box_key_for(&sign)
                 .ok_or(format!("{who} has no encryption key on file; re-add them"))?
-                .clone();
+                .to_string();
             let seen = resolve(&id, &sign, 8)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| {

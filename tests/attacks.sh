@@ -3260,6 +3260,11 @@ blpost /api/connect "{\"key\":\"$D3S\",\"name\":\"\",\"confirm\":\"$BLWANT\"}" >
 want "$T/bl4" "$BLFP"
 blpost /api/connect "{\"key\":\"$D3S\",\"name\":\"three\",\"confirm\":\"$BLWANT\"}" > "$T/bl5"
 want "$T/bl5" '"ok":true'
+# A contact added from a request has no encryption half, and the remedy it is
+# offered must be one that works: "add it over this entry" is refused since
+# the key-replacement fix, so the hint names retire -> reinstate -> confirm.
+wantno "$T/bl5" "over this entry"
+want "$T/bl5" "gage retire three, then gage add three <token> --reinstate, then gage confirm three"
 blget > "$T/bl6"
 if python3 - "$T/bl6" <<'PY4'
 import json,sys
@@ -5142,6 +5147,188 @@ code add-human $? 0
 want "$KR/me/contacts.json" "$KR_MBOX"
 CTX_HOME=$KR/me $CTX open "$KR/b" > "$KR/open-human.txt" 2>&1
 want "$KR/open-human.txt" "SENDER ON YOUR LIST, UNCONFIRMED"
+
+echo "--- H1: a whitespace-padded key half cannot file a second entry for a listed key"
+# Found by the cross-audit of the block above, 2026-11-30. `split_key` trimmed
+# the token as a whole, never each half, so `<victim sign><SPACE>.<attacker
+# box>` filed the signing key WITH its trailing space. The guard above looked
+# that string up exactly, missed the victim, and inserted a second entry for
+# the victim's own signing key -- under a new name, sealing to the attacker.
+# Meanwhile `fingerprint_for` and `is_confirmed` trimmed, so the shadow entry
+# printed the VICTIM's word-pairs and borrowed the victim's confirmation: a
+# human who did exactly what gage asks got a match. Space, tab and newline all
+# did it. Every variant must now be refused with contacts.json byte-identical,
+# a list already holding such an entry must be refused on load, and the
+# viewer and MCP routes must not offer a way round either.
+H1=$T/h1
+mkdir -p "$H1"
+for w in me victim mal fresh; do CTX_HOME=$H1/$w $CTX init "h1$w" >/dev/null 2>&1; done
+H1_ME=$(CTX_HOME=$H1/me $CTX whoami | cut -f2)
+H1_V=$(CTX_HOME=$H1/victim $CTX whoami | cut -f2)
+H1_M=$(CTX_HOME=$H1/mal $CTX whoami | cut -f2)
+H1_F=$(CTX_HOME=$H1/fresh $CTX whoami | cut -f2)
+H1_VS=${H1_V%%.*}; H1_MB=${H1_M#*.}
+H1_FS=${H1_F%%.*}; H1_FB=${H1_F#*.}
+addc "$H1/me" victim "$H1_V"
+H1_VFP=$(CTX_HOME=$H1/me $CTX fingerprint victim 2>/dev/null | cut -f2)
+CTX_HOME=$H1/victim $CTX add h1me "$H1_ME" >/dev/null 2>&1
+printf 'H1-SECRET for the victim only\n' > "$H1/note.md"
+CTX_HOME=$H1/victim $CTX send --to h1me --subject h1 --prompt "$H1/note.md" \
+  --out "$H1/b" >/dev/null 2>&1
+cp "$H1/me/contacts.json" "$H1/before.json"
+h1_intact() { # h1_intact <label>
+  if cmp -s "$H1/before.json" "$H1/me/contacts.json"; then ok
+  else bad "$1: contacts.json changed"; fi
+  wantno "$H1/me/contacts.json" "$H1_MB"
+}
+CTX_HOME=$H1/me $CTX open "$H1/b" > "$H1/open0.txt" 2>&1
+want "$H1/open0.txt" "SENDER VERIFIED"
+
+TAB=$(printf '\t')
+NL=$(printf '\nx'); NL=${NL%x}
+for h1pad in "space: " "tab:$TAB" "newline:$NL"; do
+  h1l=${h1pad%%:*}; p=${h1pad#*:}
+  echo "  gage add, $h1l padding"
+  # The audit's reproduction: a NEW name, so no name guard fires either.
+  CTX_HOME=$H1/me $CTX add mallory "$H1_VS$p.$H1_MB" > "$H1/a-$h1l.txt" 2>&1
+  code "h1-shadow-$h1l" $? 1
+  want "$H1/a-$h1l.txt" "whitespace"
+  h1_intact "h1-shadow-$h1l"
+  # Nothing was filed, so there is nothing to print the victim's words for
+  # and nothing to record the victim's words against.
+  CTX_HOME=$H1/me $CTX fingerprint mallory > "$H1/fp-$h1l.txt" 2>&1
+  code "h1-no-shadow-fingerprint-$h1l" $? 1
+  wantno "$H1/fp-$h1l.txt" "$H1_VFP"
+  CTX_HOME=$H1/me $CTX confirm mallory "$H1_VFP" > "$H1/cf-$h1l.txt" 2>&1
+  code "h1-no-borrowed-confirmation-$h1l" $? 1
+  h1_intact "h1-confirm-$h1l"
+  # Under the victim's own name, padding either half.
+  CTX_HOME=$H1/me $CTX add victim "$H1_VS$p.$H1_MB" >/dev/null 2>&1
+  code "h1-same-name-sign-$h1l" $? 1
+  h1_intact "h1-same-name-sign-$h1l"
+  CTX_HOME=$H1/me $CTX add victim "$H1_VS.$p$H1_MB" >/dev/null 2>&1
+  code "h1-same-name-box-$h1l" $? 1
+  h1_intact "h1-same-name-box-$h1l"
+  # A key nobody has listed yet is not filed in a form gage never writes,
+  # either half: that is what a later shadow would be read against.
+  CTX_HOME=$H1/me $CTX add fresh "$H1_FS$p.$H1_FB" > "$H1/f1-$h1l.txt" 2>&1
+  code "h1-fresh-sign-$h1l" $? 1
+  h1_intact "h1-fresh-sign-$h1l"
+  CTX_HOME=$H1/me $CTX add fresh "$H1_FS.$p$H1_FB" > "$H1/f2-$h1l.txt" 2>&1
+  code "h1-fresh-box-$h1l" $? 1
+  want "$H1/f2-$h1l.txt" "whitespace"
+  h1_intact "h1-fresh-box-$h1l"
+done
+
+echo "  nothing can be sealed to the shadow name"
+CTX_HOME=$H1/me $CTX send --to victim --subject t --file "$H1/note.md" \
+  --out "$H1/pkg" >/dev/null 2>&1
+CTX_HOME=$H1/me $CTX seal "$H1/pkg" --to mallory --out "$H1/m.gageb" > "$H1/seal.txt" 2>&1
+if [ $? -ne 0 ] && [ ! -e "$H1/m.gageb" ]; then ok
+else bad "a bundle was sealed to the shadow name mallory"; fi
+
+echo "  the legitimate adds are untouched"
+CTX_HOME=$H1/me $CTX add victim "$H1_V" > "$H1/same.txt" 2>&1
+code h1-identical-readd $? 0
+h1_intact h1-identical-readd
+CTX_HOME=$H1/me $CTX open "$H1/b" > "$H1/open1.txt" 2>&1
+want "$H1/open1.txt" "SENDER VERIFIED"
+# A pasted line with a newline on the end, or spaces round it, is ordinary
+# and harmless: the token as a whole is still trimmed, and what is filed is
+# exactly the two halves gage printed.
+CTX_HOME=$H1/me $CTX add fresh "  $H1_F$NL" > "$H1/fresh.txt" 2>&1
+code h1-outer-padding-is-fine $? 0
+if python3 - "$H1/me/contacts.json" "$H1_FS" "$H1_FB" <<'PYH1'
+import json,sys
+d=json.load(open(sys.argv[1])); s,b=sys.argv[2],sys.argv[3]
+sys.exit(0 if d["keys"].get(s)=="fresh" and d["box_keys"].get(s)==b
+         and not any(k!=k.strip() for k in d["keys"]) else 1)
+PYH1
+then ok; else bad "an outer-padded token was not filed exactly as gage prints it"; fi
+cp "$H1/me/contacts.json" "$H1/before.json"
+
+echo "  MCP gage_pair_start refuses padded halves before anything is pending"
+h1_mcp() { # h1_mcp <label> <json-escaped key>
+  printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"gage_pair_start\",\"arguments\":{\"key\":\"$2\",\"name\":\"h1x\"}}}" \
+    > "$H1/mcp.in"
+  CTX_HOME=$H1/me $CTX mcp < "$H1/mcp.in" > "$H1/mcp-$1.out" 2>/dev/null
+  python3 -c "
+import json,sys
+for l in open(sys.argv[1]):
+    m=json.loads(l)
+    if m.get('id')==2:
+        r=m.get('result',{}); print('isError=%s' % r.get('isError'))
+" "$H1/mcp-$1.out" > "$H1/mcp-$1.txt"
+  want "$H1/mcp-$1.txt" "isError=True"
+  h1_intact "$1"
+}
+H1_N=$(CTX_HOME=$H1/mal $CTX whoami | cut -f2); H1_NS=${H1_N%%.*}; H1_NB=${H1_N#*.}
+for h1pad in 'space: ' 'tab:\t' 'newline:\n'; do
+  h1l=${h1pad%%:*}; p=${h1pad#*:}
+  h1_mcp "mcp-shadow-$h1l" "$H1_VS$p.$H1_MB"
+  h1_mcp "mcp-new-sign-$h1l" "$H1_NS$p.$H1_NB"
+  h1_mcp "mcp-new-box-$h1l" "$H1_NS.$p$H1_NB"
+done
+
+echo "  the viewer's connect route reads the padded key as the listed one"
+CTX_HOME=$H1/me $CTX ui --port 7943 >/dev/null 2>&1 &
+h1pid=$!
+sleep 1
+H1U=http://127.0.0.1:7943
+h1post() { curl -s -H "Origin: $H1U" -H 'X-Gage: 1' -H 'Content-Type: application/json' \
+  -d "$2" "$H1U$1"; }
+for h1pad in "space: " "tab:$TAB" "newline:$NL"; do
+  h1l=${h1pad%%:*}; p=${h1pad#*:}
+  for h1k in "$H1_VS$p" "$H1_VS$p.$H1_MB"; do
+    body=$(python3 -c 'import json,sys; print(json.dumps({"key":sys.argv[1],"name":"mallory","confirm":"x"}))' "$h1k")
+    h1post /api/connect "$body" > "$H1/ui-$h1l.txt"
+    wantno "$H1/ui-$h1l.txt" '"ok":true'
+    h1_intact "viewer-connect-$h1l"
+  done
+  # A pasted invite with the padding inside it yields the bare signing half,
+  # never a padded one, and never the attacker's encryption half.
+  body=$(python3 -c 'import json,sys; print(json.dumps({"text":"gage add mallory "+sys.argv[1]}))' "$H1_VS$p.$H1_MB")
+  h1post /api/parse-invite "$body" > "$H1/pi-$h1l.txt"
+  if python3 - "$H1/pi-$h1l.txt" "$H1_VS" <<'PYH1'
+import json,sys
+d=json.load(open(sys.argv[1]))
+sys.exit(0 if d.get("key") in (None, sys.argv[2]) else 1)
+PYH1
+  then ok; else bad "parse-invite returned a padded or two-part key ($h1l)"; fi
+done
+kill $h1pid 2>/dev/null; wait $h1pid 2>/dev/null
+
+echo "  a list that already holds a padded key is refused on load, not read two ways"
+# What a machine hit by H1 before this fix has on disk: the shadow entry and
+# the confirmation it was given. Reading that file must stop the program --
+# the same fail-closed rule as an unparseable list -- and must not rewrite it.
+mkdir -p "$H1/poison"
+cp -a "$H1/me/." "$H1/poison/"
+python3 - "$H1/poison/contacts.json" "$H1_VS" "$H1_MB" <<'PYH1'
+import json,sys
+p,s,b=sys.argv[1:4]; d=json.load(open(p))
+d["keys"][s+" "]="mallory"; d["box_keys"][s+" "]=b
+d["confirmed"][s+" "]=dict(d["confirmed"][s])
+json.dump(d,open(p,"w"),indent=2)
+PYH1
+cp "$H1/poison/contacts.json" "$H1/poison.json"
+CTX_HOME=$H1/poison $CTX contacts > "$H1/p1.txt" 2>&1
+code h1-load-refused $? 2
+want "$H1/p1.txt" "whitespace"
+want "$H1/p1.txt" "mallory"
+CTX_HOME=$H1/poison $CTX fingerprint mallory > "$H1/p2.txt" 2>&1
+code h1-load-refused-fingerprint $? 2
+wantno "$H1/p2.txt" "$H1_VFP"
+CTX_HOME=$H1/poison $CTX seal "$H1/pkg" --to mallory --out "$H1/p.gageb" > "$H1/p3.txt" 2>&1
+code h1-load-refused-seal $? 2
+if [ ! -e "$H1/p.gageb" ]; then ok; else bad "a bundle was sealed from a list holding a padded key"; fi
+CTX_HOME=$H1/poison $CTX open "$H1/b" > "$H1/p4.txt" 2>&1
+code h1-load-refused-open $? 2
+wantno "$H1/p4.txt" "SENDER VERIFIED"
+if cmp -s "$H1/poison.json" "$H1/poison/contacts.json"; then ok
+else bad "loading a list holding a padded key rewrote it"; fi
 
 echo "a good bundle exits 0"
 CTX_HOME=$T/b $CTX open "$T/b1" >/dev/null 2>&1; code good $? 0
