@@ -199,7 +199,9 @@ impl Authority {
                     Subject::Key(k) => k == key,
                     // Resolved against the receiver's own contacts. A sender
                     // cannot put itself on that list.
-                    Subject::Name(n) => contacts.name_for(key) == Some(n.as_str()),
+                    // Through the one name rule (N1); a no-op today, since
+                    // a grant's name is one token and a filed name is trimmed.
+                    Subject::Name(n) => contacts.name_for(key) == Some(crate::trust::norm_name(n)),
                 };
                 let kind = g.msg_type.is_none_or(|t| t == msg_type);
                 who && kind && (!g.in_reply_only || is_reply)

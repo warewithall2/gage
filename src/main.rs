@@ -757,6 +757,8 @@ fn push_core(
     addr: &str,
     say: &mut Vec<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // Printed back in the errors below, so trimmed by the lookup rule (N1).
+    let to = trust::norm_name(to);
     let c = trust::Contacts::load();
     let sign = match c.key_for_name(to) {
         Some(k) => k,
@@ -1307,6 +1309,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
         }
         Cmd::Fingerprint { name, signing_only } => {
+            // Lookups trim a name anyway (`trust::norm_name`, N1); trimming
+            // here too means what is printed back is the name as filed.
+            let name = name.map(|n| trust::norm_name(&n).to_string());
             // The encryption key is carried alongside, because the value a
             // person confirms has to cover BOTH halves of the identity --
             // otherwise an attacker substitutes the half nobody checks. See
@@ -1954,6 +1959,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             compromised,
             all,
         } => {
+            // Lookups trim a name anyway (`trust::norm_name`, N1); trimming
+            // here too means what is printed back is the name as filed.
+            let name = trust::norm_name(&name).to_string();
             let mut c = trust::Contacts::load();
             if all && !compromised {
                 return Err("--all only makes sense with --compromised: it condemns \
@@ -2058,6 +2066,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
         }
         Cmd::Confirm { name, words } => {
+            // Lookups trim a name anyway (`trust::norm_name`, N1); trimming
+            // here too means what is printed back is the name as filed.
+            let name = trust::norm_name(&name).to_string();
             let mut c = trust::Contacts::load();
             let key = match c.key_for_name(&name) {
                 Some(k) => k,
@@ -2138,6 +2149,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
         }
         Cmd::Seal { dir, to, out } => {
+            // Lookups trim a name anyway (`trust::norm_name`, N1); trimming
+            // here too means what is printed back is the name as filed.
+            let to = trust::norm_name(&to).to_string();
             let c = trust::Contacts::load();
             let Some(sign) = c.key_for_name(&to) else {
                 return Err(match c.retired_by_name(&to) {

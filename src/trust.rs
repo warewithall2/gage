@@ -42,6 +42,14 @@ use std::fs;
 /// and that is exactly the decision an attacker set up for somebody else to
 /// make. A person can see which name they added and which they did not.
 const CONTACT_NONCANONICAL_RECOVERY: &str = "Refusing to continue, and nothing has been changed. gage never writes a key with whitespace in it; an entry like this is what a doctored `gage add` token filed before that was refused, and it can hold a second entry for someone already on your list that seals to whoever supplied it. Open the file, delete each entry listed above (and any `confirmed` record for the same key), then check with the person behind any contact you did not add yourself. Anything you sealed to such an entry may have been readable by someone else.";
+/// The same answer for a NAME gage would no longer write (N1).
+///
+/// Names are trimmed when filed and when looked up, so a name stored with
+/// whitespace at either end can never be what a person types for it -- and
+/// it can sit beside a second entry under a different key that reads exactly
+/// the same. Hand-editing again, for the reason given above: only the person
+/// knows which of two look-alike entries they added.
+const CONTACT_NAME_NONCANONICAL_RECOVERY: &str = "Refusing to continue, and nothing has been changed. gage files and looks up every name without whitespace at its start or end; a name like this was filed by an earlier version (`gage add \" alice\"`) or by hand, and it can read as the same person as another entry while being a different key. Open the file and remove the whitespace from each name listed above. If that leaves two contacts with the same name, they are two different keys: delete the one you did not add yourself (and any `confirmed` record for its key), and check with the person before you trust it again.";
 const CONTACT_PARSE_RECOVERY: &str = "Refusing to continue, and nothing has been changed. Every verdict this program prints is computed from this file, so reading it as an empty list would turn every contact you have confirmed into a stranger without saying so. Fix the file, or move it aside and re-add your contacts from a separate contacts backup, if you made one. `gage export-identity` does not include contacts.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,7 +379,12 @@ impl Contacts {
         // one of those readings for the person, and dropping or trimming it
         // quietly would hide the one sign they had that something filed it.
         // So: stop, name every entry, change nothing.
-        let bad = c.noncanonical_entries();
+        //
+        // A name with whitespace at either end gets the same answer (N1):
+        // every name lookup trims, so such a name is never what anyone types
+        // for it, and it can read as a contact it is not.
+        let bad = c.noncanonical_keys();
+        let bad_names = c.noncanonical_names();
         if !bad.is_empty() {
             eprintln!(
                 "gage: your contact list at {} holds {} key(s) with whitespace in them:",
@@ -382,6 +395,19 @@ impl Contacts {
                 eprintln!("        {b}");
             }
             eprintln!("      {CONTACT_NONCANONICAL_RECOVERY}");
+        }
+        if !bad_names.is_empty() {
+            eprintln!(
+                "gage: your contact list at {} holds {} name(s) with whitespace at the start or end:",
+                p.display(),
+                bad_names.len()
+            );
+            for b in &bad_names {
+                eprintln!("        {b}");
+            }
+            eprintln!("      {CONTACT_NAME_NONCANONICAL_RECOVERY}");
+        }
+        if !bad.is_empty() || !bad_names.is_empty() {
             std::process::exit(2);
         }
         c
@@ -396,7 +422,19 @@ impl Contacts {
     /// is not ambiguous. A key with whitespace in it is, because every lookup
     /// trims, so it can only ever be read as some other entry -- or as a
     /// second copy of one.
+    ///
+    /// Names are held to the same rule as keys (N1), with one difference
+    /// that follows from what a name is: only whitespace at either END is
+    /// noncanonical, because "nimble mitten" is a real name and every name
+    /// lookup trims the edges and nothing else. See `norm_name`.
     pub fn noncanonical_entries(&self) -> Vec<String> {
+        let mut out = self.noncanonical_keys();
+        out.extend(self.noncanonical_names());
+        out
+    }
+
+    /// The key half of `noncanonical_entries`.
+    fn noncanonical_keys(&self) -> Vec<String> {
         let bad = |k: &str| k.chars().any(char::is_whitespace);
         let shown = |k: &str| format!("{k:?}");
         let mut out = Vec::new();
@@ -435,17 +473,37 @@ impl Contacts {
         out
     }
 
+    /// The name half of `noncanonical_entries`: every contact name, retired
+    /// name and group name that is not exactly as gage now files it.
+    fn noncanonical_names(&self) -> Vec<String> {
+        let bad = |n: &str| n != norm_name(n);
+        let shown = |k: &str| format!("{k:?}");
+        let mut out = Vec::new();
+        for (k, n) in self.keys.iter().filter(|(_, n)| bad(n)) {
+            out.push(format!("keys: {} filed as {}", shown(k), shown(n)));
+        }
+        for (k, r) in self.retired.iter().filter(|(_, r)| bad(&r.name)) {
+            out.push(format!("retired: {} was {}", shown(k), shown(&r.name)));
+        }
+        for g in self.groups.keys().filter(|g| bad(g)) {
+            out.push(format!("groups: the group named {}", shown(g)));
+        }
+        out
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
         // The other end of the rule `load` enforces. Nothing in this program
         // should be able to produce such an entry any more -- `add` refuses
         // one and every other writer goes through `norm_key` -- so this is
-        // the backstop that keeps it true for a writer added later.
+        // the backstop that keeps it true for a writer added later. Names
+        // likewise: `add_with` trims them, and nothing else files one.
         let bad = self.noncanonical_entries();
         if !bad.is_empty() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!(
-                    "refusing to write a contact list holding a key with whitespace in it: {}",
+                    "refusing to write a contact list holding a key with whitespace in it, \
+                     or a name with whitespace at either end: {}",
                     bad.join("; ")
                 ),
             ));
@@ -611,8 +669,8 @@ impl Contacts {
     /// `except` is the key the handle arrived with, so its own label does not
     /// count against it.
     pub fn is_a_name_you_use(&self, s: &str, except: &str) -> bool {
-        let s = s.trim().to_lowercase();
-        let hit = |n: &str| n.trim().to_lowercase() == s;
+        let s = norm_name(s).to_lowercase();
+        let hit = |n: &str| norm_name(n).to_lowercase() == s;
         self.keys.values().any(|n| hit(n))
             || self.retired.values().any(|r| hit(&r.name))
             || self.groups.keys().any(|n| hit(n))
@@ -683,6 +741,7 @@ impl Contacts {
 
     /// Every retired key you have held under this name, oldest entry first.
     pub fn retired_keys_for(&self, name: &str) -> Vec<(String, &Retired)> {
+        let name = norm_name(name);
         self.retired
             .iter()
             .filter(|(_, r)| r.name == name)
@@ -698,6 +757,7 @@ impl Contacts {
     /// nothing that person ever signed should count. That is this -- a
     /// separate, louder act, because it discards history.
     pub fn mark_history_compromised(&mut self, name: &str, keys: &[String]) {
+        let name = norm_name(name);
         for k in keys {
             if let Some(r) = self.retired.get_mut(k)
                 && r.name == name
@@ -738,13 +798,22 @@ impl Contacts {
     /// A retired key you once held under this name. Used to turn "no contact
     /// named bob" into something true, when bob is someone you retired.
     pub fn retired_by_name(&self, name: &str) -> Option<(&str, &Retired)> {
+        let name = norm_name(name);
         self.retired
             .iter()
             .find(|(_, r)| r.name == name)
             .map(|(k, r)| (k.as_str(), r))
     }
 
+    /// The live key filed under this name.
+    ///
+    /// Every name-based lookup -- this, `retired_by_name`, `retired_keys_for`,
+    /// `mark_history_compromised` -- trims the query with `norm_name` and
+    /// compares it with the stored name exactly. Stored names are already
+    /// trimmed: `add_with` files them that way and `load` refuses a list
+    /// that holds one that is not, so the two sides meet under one rule.
     pub fn key_for_name(&self, name: &str) -> Option<String> {
+        let name = norm_name(name);
         self.keys
             .iter()
             .find(|(_, n)| n.as_str() == name)
@@ -850,6 +919,25 @@ impl AddOpts<'_> {
     }
 }
 
+/// A contact, retired or group name as gage files it and looks it up: the
+/// name analogue of `identity::norm_key` (N1).
+///
+/// Whitespace at either end is dropped -- Unicode whitespace, as with keys --
+/// and whitespace inside is kept, because "nimble mitten" is a name. Trimmed
+/// on filing rather than refused, the opposite of a padded key: a key is a
+/// credential and padding inside one was an attack, while a name is a label
+/// a person types, and `" alice"` from a shell quote or a paste means alice.
+/// What made a padded name dangerous was never the padding but that it could
+/// be filed beside "alice" and looked up as something else. Every name is
+/// filed through this and every name lookup applies it to the query, so a
+/// padded spelling now means exactly the contact it reads as -- and a
+/// different key under it gets the refusal an exact duplicate gets.
+///
+/// A canonical name is a fixed point, so no name gage writes moves.
+pub fn norm_name(n: &str) -> &str {
+    n.trim()
+}
+
 /// Put a key on the list, with every guard `gage add` has always had.
 ///
 /// Shared rather than duplicated, so `gage add`, `gage pair` and the viewer's
@@ -903,6 +991,12 @@ fn add_with(
     // `trust :` and `authorised :` lines, so it is validated exactly as the
     // viewer validates it. A caller that cannot reach the viewer -- MCP, the
     // CLI -- does not get to skip the rule the viewer applies.
+    //
+    // Trimmed first (N1), so every line below -- both name guards, the
+    // insert, the output -- works on the name that is filed, and a padded
+    // spelling of a name already in use meets the guard an exact one meets.
+    // An all-blank name trims to empty and is refused as one.
+    let name = norm_name(name);
     if !name_is_safe(name) {
         return Err("a contact name is letters, digits, spaces, - and _, \
                     and at most 40 characters"

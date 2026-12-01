@@ -933,7 +933,10 @@ fn confirmed_nearby(
     name: &str,
     seen: Vec<NearbyEntry>,
 ) -> Result<Option<NearbyEntry>, String> {
-    let want = name.trim().to_ascii_lowercase().replace('-', " ");
+    // The name as `key_for_name` reads it (N1), so the different-key check
+    // below compares a nearby handle with the same name the lookup found.
+    let name = crate::trust::norm_name(name);
+    let want = name.to_ascii_lowercase().replace('-', " ");
     if let Some(key) = c.key_for_name(name).filter(|k| c.is_confirmed(k)) {
         if seen
             .iter()
@@ -1168,6 +1171,9 @@ fn ctrlc_remove(_path: std::path::PathBuf) -> std::io::Result<()> {
 ///
 /// Returns the lines to show, because one of its callers is a web page.
 pub fn hand_over(dir: &std::path::Path, who: &str) -> Result<Vec<String>, String> {
+    // Trimmed once here, by the rule every name lookup uses (N1): the
+    // handle comparisons below must mean the contact `key_for_name` finds.
+    let who = crate::trust::norm_name(who);
     let id = Identity::load().map_err(|e| e.to_string())?;
     let c = crate::trust::Contacts::load();
 
