@@ -668,13 +668,15 @@ fn tool_list() -> Vec<Value> {
                 "echo":{"type":"string","description":"the four word-pairs, read back"},
                 "name":{"type":"string","description":"what to call them on your list"}
             },"required":["pairing_id","echo"],"additionalProperties":false})),
-            // Destructive: `trust::add_contact` inserts into `keys` and `box_keys`
-            // without checking for a key already listed, so it can rename an
-            // existing contact or replace its encryption key (which also voids its
-            // confirmation). A repeat call finds the pairing consumed and refuses.
+            // Not destructive: `trust::add_contact` refuses to replace a listed
+            // contact's encryption key or to file a listed key under a new name
+            // (the keyfix guard), and every key half is normalised before that
+            // check so a padded half cannot slip past it as a shadow entry (H1).
+            // All it can do is add. A repeat call finds the pairing consumed and
+            // refuses.
             "annotations": {
                 "readOnlyHint": false,
-                "destructiveHint": true,
+                "destructiveHint": false,
                 "idempotentHint": true,
                 "openWorldHint": false,
             },
@@ -976,7 +978,7 @@ mod tests {
             ("gage_identity", [false, false, true, false]),
             ("gage_buddies", [false, false, true, false]),
             ("gage_pair_start", [false, false, false, false]),
-            ("gage_pair_confirm", [false, true, true, false]),
+            ("gage_pair_confirm", [false, false, true, false]),
             ("gage_send", [false, true, false, false]),
             ("gage_inbox", [true, false, true, false]),
             ("gage_open", [true, false, true, false]),
