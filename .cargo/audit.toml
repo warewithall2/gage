@@ -1,0 +1,35 @@
+# cargo-audit configuration. One advisory is ignored here, and only one.
+#
+# Added 2026-11-30.
+#
+# RUSTSEC-2026-0620 concerns curve25519-dalek's AVX-512 backend. The tree
+# carries dalek twice. The 5.x copy is on 5.1.0, which is patched, and needs
+# nothing from this file. The 4.1.3 copy arrives through crypto_box 0.9.1,
+# which is the newest stable crypto_box and requires dalek ^4. There is no
+# patched 4.x release, and no stable crypto_box on dalek 5 to move to: the
+# 0.10.0-pre.0 pre-release pins dalek =5.0.0-pre.1, which is below the
+# patched range, so even taking a pre-release would not clear the advisory.
+# Today there is no stable route to a patched dalek for this copy, and this
+# ignore exists so the audit can say "clean" about everything else.
+#
+# Why ignoring it is safe for this binary, rather than merely convenient:
+# the backend the advisory is about is not compiled into Gage. AVX-512 is
+# not a Cargo feature. 4.1.3 builds it only under `cfg(nightly)`, and Gage
+# builds on stable. The backend dalek's build script actually selects here
+# is the AVX2 "simd" backend, which the advisory clears; that was checked
+# from build-script output, not assumed. And crypto_box uses dalek only for
+# x-only Montgomery multiplication, a path the advisory names as unaffected.
+#
+# When to revisit: remove this ignore, and reassess, as soon as a stable
+# crypto_box release built on curve25519-dalek >= 5.1 ships (the crypto_box
+# 0.10 stable line). At that point the 4.1.3 copy can leave the tree and
+# this file should go with it.
+#
+# The weakness of doing it this way, stated so nobody has to discover it:
+# an ignore is per advisory ID, not per crate version. It would also hide
+# this same advisory if it ever came back on the 5.x copy. That is held off
+# by Cargo.lock pinning the 5.x copy at 5.1.0, so any move away from it is a
+# visible lockfile change, and by the revisit trigger above, which retires
+# the ignore once it is no longer needed.
+[advisories]
+ignore = ["RUSTSEC-2026-0620"]
