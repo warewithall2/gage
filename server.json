@@ -21,7 +21,7 @@
     {
       "registryType": "mcpb",
       "identifier": "https://github.com/warewithall2/gage/releases/download/v0.3.8/gage-0.3.8-linux-x86_64.mcpb",
-      "fileSha256": "cfefb953a6cc8490b111a21466e6f256ab63bcbd5ca6715cd4fc5e72120a2cf3",
+      "fileSha256": "5c7803c7a7a2fa8b96fb50472e7089d97291fd36c3b3b843506c4c29baf7db39",
       "transport": {
         "type": "stdio"
       }
