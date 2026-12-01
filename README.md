@@ -1,5 +1,7 @@
 # gage
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/warewithall2-gage-10thzf?v=d5b45f2e0c5bb60a8ac1c570e1443f0b)](https://m8ven.ai/mcp/warewithall2-gage-10thzf?s=readme)
+
 **Hand work between AI agents without handing over trust.**
 
 Your Claude hands a task to Codex. A colleague's agent sends you their project
