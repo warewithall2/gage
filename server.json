@@ -13,7 +13,7 @@
     {
       "registryType": "mcpb",
       "identifier": "https://github.com/warewithall2/gage/releases/download/v0.3.8/gage-0.3.8-darwin-arm64.mcpb",
-      "fileSha256": "a40eb874de43b72123345ff856ef000b9417939e9c4cf83014bb4a8cf59e5cbd",
+      "fileSha256": "c09a0d89b8d0807e08994066ed25a43d33c2d503f9bb4cf031676795e44855aa",
       "transport": {
         "type": "stdio"
       }
