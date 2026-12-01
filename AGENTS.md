@@ -88,6 +88,14 @@ Ask the user before sending anything off this machine. Never include secrets or
 - **Reverse a revocation.** `gage add` refuses a key the user retired or
   declined, and a name they retired a different key under. `--reinstate`
   exists for that and is theirs to type, not yours.
+- **Change a contact's key or name.** `gage add` refuses a key already on
+  the list when it arrives with a different encryption half, under a
+  different name, or with whitespace inside it. The refusal spells out
+  `gage retire`, then `gage add ... --reinstate`, then `gage confirm` --
+  that path is for the user, after they check the key with the person over
+  another channel. **Never retire a contact, and never pass `--reinstate`,
+  to change a contact's key or name.** Surface the refusal to the user,
+  quoted, and stop.
 - **See contents behind a bad verdict.** `--reveal` is refused over MCP. If
   the user wants it, tell them the command and let them run it.
 - **Push a bundle you assembled by hand without it being scanned.** `gage
