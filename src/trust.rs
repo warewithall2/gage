@@ -1582,6 +1582,181 @@ mod tests {
         }
     }
 
+    // N1, the name side of H1 (audit of the H1 fix, 2026-11-30). Keys became
+    // canonical; names did not. `gage add " alice"` filed the padding, every
+    // name lookup compared exactly, and `noncanonical_entries` never looked at
+    // a name at all. Reproduced: two contacts both reading "alice" in `gage
+    // contacts` under different keys, `gage retire alice` taking the one the
+    // person did not mean, and -- the one with a consequence -- `"bob "` walking
+    // past the guard that refuses a different key under a name you retired.
+    //
+    // Edge padding a person can type through `add` (ASCII space; `name_is_safe`
+    // refuses the rest) and padding only a hand-edit could put on disk.
+    const NAME_PADS: [&str; 4] = [" ", "  ", "\t", "\u{a0}"];
+
+    /// alice live under VSIGN, bob retired under NEWSIGN: a list where both
+    /// name guards have something to fire on.
+    fn alice_and_retired_bob() -> Contacts {
+        let mut c = Contacts::default();
+        c.keys.insert(VSIGN.into(), "alice".into());
+        c.box_keys.insert(VSIGN.into(), VBOX.into());
+        c.keys.insert(NEWSIGN.into(), "bob".into());
+        c.retire(NEWSIGN, "2026-11-01T00:00:00Z", 5, false, None);
+        c
+    }
+
+    #[test]
+    fn n1_a_padded_name_is_filed_trimmed_and_makes_no_look_alike() {
+        for p in NAME_PADS.iter().filter(|p| p.chars().all(|c| c == ' ')) {
+            // A fresh contact filed with edge padding lands as the name a
+            // person reads, so nothing later has to guess which spelling
+            // they meant.
+            let token = format!("{NEWSIGN}.{ABOX}");
+            let (c, out) = add_with(
+                &format!("{p}carol{p}"),
+                &token,
+                AddOpts::plain(),
+                Contacts::default,
+            )
+            .unwrap();
+            assert_eq!(c.keys.get(NEWSIGN).map(String::as_str), Some("carol"));
+            assert!(c.noncanonical_entries().is_empty());
+            assert!(
+                out.iter().any(|l| l == "added carol (verify + encrypt)"),
+                "{out:?}"
+            );
+            // The same name padded, under a DIFFERENT key, is the duplicate
+            // it looks like and gets exactly the duplicate's refusal --
+            // rather than a second "alice" beside the first.
+            for name in [format!("{p}alice"), format!("alice{p}")] {
+                let e = add_with(&name, &token, AddOpts::plain(), alice_and_retired_bob)
+                    .map(|_| ())
+                    .unwrap_err();
+                assert!(
+                    e.starts_with("alice is already on your list under a different key"),
+                    "{name:?}: {e}"
+                );
+            }
+            // And the same key re-added with padding is the identical re-add,
+            // not a rename to a spelling that reads the same.
+            let (c, _) = add_with(
+                &format!("alice{p}"),
+                &format!("{VSIGN}.{VBOX}"),
+                AddOpts::plain(),
+                alice_and_retired_bob,
+            )
+            .unwrap();
+            assert_eq!(c.keys.get(VSIGN).map(String::as_str), Some("alice"));
+            assert_eq!(c.keys.values().filter(|n| *n == "alice").count(), 1);
+        }
+        // All padding and no name is no name.
+        assert!(add_with("   ", VSIGN, AddOpts::plain(), Contacts::default).is_err());
+    }
+
+    #[test]
+    fn n1_a_padded_name_cannot_slip_past_the_retired_name_guard() {
+        // The reproduction: retire bob, then file a different key as "bob ".
+        // The guard exists because `authority` follows a name and a reader
+        // recognises one; the padded spelling defeated the first's lookup
+        // and not the second's eye.
+        let token = format!("{VSIGN}.{VBOX}");
+        for p in NAME_PADS.iter().filter(|p| p.chars().all(|c| c == ' ')) {
+            for name in [format!("bob{p}"), format!("{p}bob")] {
+                let e = add_with(&name, &token, AddOpts::plain(), || {
+                    let mut c = alice_and_retired_bob();
+                    c.keys.remove(VSIGN);
+                    c.box_keys.remove(VSIGN);
+                    c
+                })
+                .map(|_| ())
+                .unwrap_err();
+                assert!(e.contains("retired a DIFFERENT key"), "{name:?}: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn n1_every_lookup_by_name_reads_one_contact_whatever_the_padding() {
+        let c = alice_and_retired_bob();
+        for p in NAME_PADS {
+            for q in [
+                format!("{p}alice"),
+                format!("alice{p}"),
+                format!("{p}alice{p}"),
+            ] {
+                assert_eq!(c.key_for_name(&q).as_deref(), Some(VSIGN), "{q:?}");
+            }
+            let q = format!("{p}bob{p}");
+            assert_eq!(c.retired_by_name(&q).map(|(k, _)| k), Some(NEWSIGN));
+            assert_eq!(c.retired_keys_for(&q).len(), 1, "{q:?}");
+            let mut m = alice_and_retired_bob();
+            m.mark_history_compromised(&q, &[NEWSIGN.to_string()]);
+            assert!(m.retired[NEWSIGN].compromised, "{q:?}");
+            // The frame's check already trimmed; it must still agree.
+            assert!(c.is_a_name_you_use(&format!("{p}alice"), NEWSIGN));
+        }
+        // Padding is not a wildcard: a different name is still a miss.
+        assert_eq!(c.key_for_name("alic"), None);
+        assert_eq!(c.key_for_name("a lice"), None);
+    }
+
+    #[test]
+    fn n1_a_list_holding_a_padded_name_is_named_and_never_written() {
+        assert!(alice_and_retired_bob().noncanonical_entries().is_empty());
+        for p in NAME_PADS {
+            // A contact name: what `gage add " alice"` wrote before this fix.
+            let mut c = alice_and_retired_bob();
+            c.keys.insert(VSIGN.into(), format!("{p}alice"));
+            let bad = c.noncanonical_entries();
+            assert_eq!(bad.len(), 1, "{bad:?}");
+            assert!(
+                bad[0].contains("alice") && bad[0].contains(VSIGN),
+                "{bad:?}"
+            );
+            let e = c.save().unwrap_err();
+            assert!(e.to_string().contains("alice"), "{e}");
+            // A retired name, and a group name: both are names a reader
+            // recognises, and `is_a_name_you_use` reads both.
+            let mut c = alice_and_retired_bob();
+            c.retired.get_mut(NEWSIGN).unwrap().name = format!("bob{p}");
+            c.groups.insert(format!("{p}team"), vec![VSIGN.into()]);
+            let bad = c.noncanonical_entries();
+            assert_eq!(bad.len(), 2, "{bad:?}");
+            assert!(bad.iter().any(|b| b.contains("bob")), "{bad:?}");
+            assert!(bad.iter().any(|b| b.contains("team")), "{bad:?}");
+            assert!(c.save().is_err());
+        }
+    }
+
+    #[test]
+    fn n1_a_name_with_spaces_inside_works_exactly_as_before() {
+        // Not a fail-first check: the guard on the other side of the fix.
+        // Interior whitespace is a real name, not padding.
+        let token = format!("{NEWSIGN}.{ABOX}");
+        let (mut c, out) =
+            add_with("nimble mitten", &token, AddOpts::plain(), Contacts::default).unwrap();
+        assert!(
+            out.iter()
+                .any(|l| l == "added nimble mitten (verify + encrypt)")
+        );
+        assert_eq!(c.key_for_name("nimble mitten").as_deref(), Some(NEWSIGN));
+        assert_eq!(c.key_for_name("nimble  mitten"), None);
+        assert_eq!(c.key_for_name("nimblemitten"), None);
+        let fp = c.fingerprint_for(NEWSIGN);
+        c.confirm(NEWSIGN, &fp, "test", 1).unwrap();
+        assert_eq!(c.verdict(NEWSIGN, Some(1)), Trust::Known);
+        c.groups
+            .insert("mitten crew".into(), vec![NEWSIGN.to_string()]);
+        assert!(c.noncanonical_entries().is_empty());
+        assert!(c.is_a_name_you_use("mitten crew", VSIGN));
+        assert!(c.retire(NEWSIGN, "2026-11-30T00:00:00Z", 2, false, None));
+        assert_eq!(
+            c.retired_by_name("nimble mitten").map(|(k, _)| k),
+            Some(NEWSIGN)
+        );
+        assert!(c.noncanonical_entries().is_empty());
+    }
+
     #[test]
     fn a_retired_key_covers_only_what_was_here_first() {
         let c = with_retired(false);

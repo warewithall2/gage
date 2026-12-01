@@ -5330,6 +5330,145 @@ wantno "$H1/p4.txt" "SENDER VERIFIED"
 if cmp -s "$H1/poison.json" "$H1/poison/contacts.json"; then ok
 else bad "loading a list holding a padded key rewrote it"; fi
 
+echo "--- N1: a contact NAME with edge whitespace is one contact, filed and found trimmed"
+# The name side of H1, from the audit of the H1 fix, 2026-11-30. Reproduced
+# on 0.3.8: `gage add " alice"` filed the space, so `gage add alice <another
+# key>` made a second contact printing as "alice"; `gage retire alice` then
+# took the one the person had not meant; and after retiring bob, a different
+# key filed as "bob " walked past the guard that refuses a new key under a
+# retired name. One rule now, as for keys: filed trimmed, looked up trimmed,
+# and a list already holding a padded name is refused on load, named.
+N1=$T/n1
+mkdir -p "$N1"
+for w in me mc nm p1 p2; do CTX_HOME=$N1/$w $CTX init "n1$w" >/dev/null 2>&1; done
+N1_1=$(CTX_HOME=$N1/p1 $CTX whoami 2>/dev/null | cut -f2)
+N1_2=$(CTX_HOME=$N1/p2 $CTX whoami 2>/dev/null | cut -f2)
+N1_1S=${N1_1%%.*}; N1_2S=${N1_2%%.*}
+n1_names() { # n1_names [home]: the contact names on file, one per line
+  python3 -c 'import json,sys; [print(repr(v)) for v in json.load(open(sys.argv[1]))["keys"].values()]' \
+    "${1:-$N1/me}/contacts.json"
+}
+
+echo "  a padded name files as the name, and the padded twin is the duplicate it looks like"
+CTX_HOME=$N1/me $CTX add " alice" "$N1_1" > "$N1/a1.txt" 2>&1
+code n1-padded-add $? 0
+n1_names > "$N1/names1.txt"
+want "$N1/names1.txt" "'alice'"
+wantno "$N1/names1.txt" "' alice'"
+cp "$N1/me/contacts.json" "$N1/before.json"
+for n1n in "alice" "alice " "  alice"; do
+  CTX_HOME=$N1/me $CTX add "$n1n" "$N1_2" > "$N1/a2.txt" 2>&1
+  code "n1-lookalike-[$n1n]" $? 1
+  want "$N1/a2.txt" "already on your list under a different key"
+  if cmp -s "$N1/before.json" "$N1/me/contacts.json"; then ok
+  else bad "n1-lookalike-[$n1n]: contacts.json changed"; fi
+done
+CTX_HOME=$N1/me $CTX contacts > "$N1/c1.txt" 2>&1
+if [ "$(grep -c alice "$N1/c1.txt")" = 1 ]; then ok
+else bad "gage contacts shows more than one alice: $(tr '\n' '|' < "$N1/c1.txt")"; fi
+
+echo "  every name lookup finds that one contact, however it is padded"
+N1_FP=$(CTX_HOME=$N1/me $CTX fingerprint alice 2>/dev/null | head -1 | cut -f2)
+[ -n "$N1_FP" ] && ok || bad "fingerprint alice found nothing"
+CTX_HOME=$N1/me $CTX fingerprint " alice " > "$N1/fp.txt" 2>&1
+code n1-fingerprint-padded $? 0
+want "$N1/fp.txt" "$N1_FP"
+CTX_HOME=$N1/me $CTX confirm "alice " "$N1_FP" < /dev/null > "$N1/cf.txt" 2>&1
+code n1-confirm-padded $? 0
+CTX_HOME=$N1/p1 $CTX add n1me "$(CTX_HOME=$N1/me $CTX whoami 2>/dev/null | cut -f2)" >/dev/null 2>&1
+printf 'N1 note\n' > "$N1/note.md"
+CTX_HOME=$N1/p1 $CTX send --to n1me --subject n1 --prompt "$N1/note.md" \
+  --out "$N1/b" >/dev/null 2>&1
+CTX_HOME=$N1/me $CTX open "$N1/b" > "$N1/o1.txt" 2>&1
+want "$N1/o1.txt" "SENDER VERIFIED"
+CTX_HOME=$N1/me $CTX retire " alice" > "$N1/r1.txt" 2>&1
+code n1-retire-padded $? 0
+n1_names > "$N1/names2.txt"
+wantno "$N1/names2.txt" "alice"
+
+echo "  a different key under a retired name, padded, is refused like the bare name"
+cp "$N1/me/contacts.json" "$N1/before.json"
+for n1n in "alice" "alice " " alice"; do
+  CTX_HOME=$N1/me $CTX add "$n1n" "$N1_2" > "$N1/a3.txt" 2>&1
+  code "n1-retired-name-[$n1n]" $? 1
+  want "$N1/a3.txt" "retired a DIFFERENT key"
+  if cmp -s "$N1/before.json" "$N1/me/contacts.json"; then ok
+  else bad "n1-retired-name-[$n1n]: contacts.json changed"; fi
+done
+
+# The two sections below each start from a home of their own, so what they
+# report does not depend on the checks above having passed. Both passed on
+# 0.3.8 too, and are here so the fix cannot take them away: MCP's `opt_str`
+# and the viewer already trimmed a name before filing it -- the padded name
+# only ever came in through `gage add` and by hand -- and a name with spaces
+# inside it is a real name.
+echo "  MCP pairing files the trimmed name"
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+  "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"gage_pair_start\",\"arguments\":{\"key\":\"$N1_2\",\"name\":\" dora \"}}}" \
+  > "$N1/mcp1"
+CTX_HOME=$N1/mc $CTX mcp < "$N1/mcp1" > "$N1/mcp1.out" 2>/dev/null
+N1_MFP=$(python3 -c "
+import json,sys
+for l in open(sys.argv[1]):
+    m=json.loads(l)
+    if m.get('id')==2: print(json.loads(m['result']['content'][0]['text'])['word_pairs'])
+" "$N1/mcp1.out")
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+  "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"gage_pair_start\",\"arguments\":{\"key\":\"$N1_2\",\"name\":\" dora \"}}}" \
+  "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"gage_pair_confirm\",\"arguments\":{\"pairing_id\":\"pair-1\",\"echo\":\"$N1_MFP\",\"name\":\" dora \"}}}" \
+  > "$N1/mcp2"
+CTX_HOME=$N1/mc $CTX mcp < "$N1/mcp2" > "$N1/mcp2.out" 2>/dev/null
+n1_names "$N1/mc" > "$N1/names3.txt"
+want "$N1/names3.txt" "'dora'"
+wantno "$N1/names3.txt" "' dora "
+
+echo "  a name with spaces inside files, confirms, groups and retires as before"
+CTX_HOME=$N1/nm $CTX add "nimble mitten" "$N1_2" > "$N1/nm.txt" 2>&1
+code n1-interior-add $? 0
+want "$N1/nm.txt" "added nimble mitten (verify + encrypt)"
+N1_NFP=$(CTX_HOME=$N1/nm $CTX fingerprint "nimble mitten" 2>/dev/null | head -1 | cut -f2)
+CTX_HOME=$N1/nm $CTX confirm "nimble mitten" "$N1_NFP" < /dev/null > "$N1/nmc.txt" 2>&1
+code n1-interior-confirm $? 0
+python3 - "$N1/nm/contacts.json" "$N1_2S" <<'PYN1'
+import json,sys
+p,k=sys.argv[1:3]; d=json.load(open(p))
+d["groups"]={"mitten crew":[k]}
+json.dump(d,open(p,"w"),indent=2)
+PYN1
+CTX_HOME=$N1/nm $CTX contacts > "$N1/nmg.txt" 2>&1
+code n1-interior-group-loads $? 0
+want "$N1/nmg.txt" "group:mitten crew"
+CTX_HOME=$N1/nm $CTX retire "nimble mitten" > "$N1/nmr.txt" 2>&1
+code n1-interior-retire $? 0
+want "$N1/nmr.txt" "retired nimble mitten's key"
+CTX_HOME=$N1/nm $CTX fingerprint "nimble mitten" > "$N1/nmf.txt" 2>&1
+want "$N1/nmf.txt" "is a key you retired"
+
+echo "  a list already holding a padded name is refused on load, named, and not rewritten"
+for n1case in "keys" "retired" "groups"; do
+  rm -rf "$N1/poison"; CTX_HOME=$N1/poison $CTX init n1pz >/dev/null 2>&1
+  python3 - "$N1/poison/contacts.json" "$N1_1S" "$N1_2S" "$n1case" <<'PYN1'
+import json,sys
+p,k1,k2,case=sys.argv[1:5]
+d={"keys":{k1:"erin"},"groups":{},"box_keys":{},"retired":{},"declined":{},"confirmed":{}}
+if case=="keys": d["keys"][k2]=" erin"
+if case=="retired": d["retired"][k2]={"name":"erin ","retired_at":"2026-11-01T00:00:00Z"}
+if case=="groups": d["groups"]["\u00a0crew"]=[k1]
+json.dump(d,open(p,"w"),indent=2)
+PYN1
+  cp "$N1/poison/contacts.json" "$N1/poison.json"
+  CTX_HOME=$N1/poison $CTX contacts > "$N1/pz-$n1case.txt" 2>&1
+  code "n1-load-refused-$n1case" $? 2
+  want "$N1/pz-$n1case.txt" "$n1case:"
+  want "$N1/pz-$n1case.txt" "contacts.json"
+  CTX_HOME=$N1/poison $CTX fingerprint erin > "$N1/pzf-$n1case.txt" 2>&1
+  code "n1-load-refused-lookup-$n1case" $? 2
+  if cmp -s "$N1/poison.json" "$N1/poison/contacts.json"; then ok
+  else bad "loading a list holding a padded name rewrote it ($n1case)"; fi
+done
+
 echo "a good bundle exits 0"
 CTX_HOME=$T/b $CTX open "$T/b1" >/dev/null 2>&1; code good $? 0
 
