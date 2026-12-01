@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.3.8 — 2026-11-30
+
+- **Security: a contact already on your list can no longer have its
+  encryption key replaced, or be renamed, behind your back.** Before
+  this release `gage add`, pairing, the viewer, quickstart and the MCP
+  tool `gage_pair_confirm` would all accept a contact's signing key
+  arriving again with a different encryption key or under a different
+  name, and file it. Every one of those paths now refuses. The one
+  deliberate way to change a contact's key or name is unchanged and is
+  a person's job: `gage retire`, then `gage add ... --reinstate`, then
+  `gage confirm` after checking the key with them over another channel.
+  The hole was found by the project's own MCP annotations work, and
+  each path is covered by a regression test.
+- **A doctored key token can no longer file the same person twice.** A
+  token with whitespace inside either half could get a contact's own
+  signing key filed a second time, under a new name, sealing to an
+  encryption key someone else supplied. Every key half now goes through
+  one normalisation, and a padded key is refused when it is filed.
+- **If your contact list already holds a padded key, gage will now stop
+  and tell you, rather than trust it quietly.** This can only have
+  happened through an unusual paste on 0.3.7 or earlier, or an MCP agent
+  that padded the box half. Every command exits with status 2 and names
+  each such entry in `contacts.json`. To recover, open `contacts.json`
+  by hand and remove each named entry, along with any `confirmed` record
+  for the same key, then re-add the contact if they are genuine and run
+  your command again. Removing the stray whitespace from the named key
+  instead is only safe for an entry you added yourself that is not a
+  second copy of someone already on your list. gage does not fix the
+  file for you on purpose: a padded entry can be a shadow of a real
+  contact, and deciding which one is real is your call.
+- **MCP: all nine tools now state the four standard hint annotations**
+  (read-only, destructive, idempotent, open-world). `gage_pair_confirm`
+  says it is not destructive, which is now true because it can no longer
+  replace a key.
+- **Dependency: curve25519-dalek is now 5.1.0** (RUSTSEC-2026-0620). An
+  older 4.1.3 copy still arrives through crypto_box and has no patched
+  release. It is covered by a dated, documented audit ignore in
+  `.cargo/audit.toml`, because the vulnerable AVX-512 backend is not
+  compiled into gage. gage builds on stable Rust, which selects the AVX2
+  backend the advisory clears, and crypto_box only uses the library on a
+  path the advisory says is unaffected. The ignore comes out once a
+  stable crypto_box ships on dalek 5.1 or later.
+- The key-replacement and padded-key fixes were audited independently
+  before release, by a separate reviewer context from the same model
+  family as the builder (not a cross-family audit). The signed format
+  did not change; bundles back to v0.2.0 still verify.
+
 ## 0.3.7 — 2026-11-14
 
 - **Security release: all twenty findings from the full-codebase audit are
