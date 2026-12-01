@@ -46,7 +46,7 @@ fi
 T=$(mktemp -d)
 pids=""
 trap 'rm -rf "$T"; for p in $pids; do kill "$p" 2>/dev/null; done' EXIT
-mkdir -p "$T"/{u1,u2,u3,fa,fb,fc,fd,fg,fh,fi,fj,w}
+mkdir -p "$T"/{u1,u2,u3,u4,fa,fb,fc,fd,fg,fh,fi,fj,w}
 fail=0
 
 # ---------------------------------------------------------------------------
@@ -91,13 +91,19 @@ scenario buddies "http://127.0.0.1:$PORT" "$K" "$WANT" "wrong words"
 # never been confirmed -- the viewer's half of `gage confirm`, and the only
 # route through the page that can produce SENDER VERIFIED.
 #
-# `u3` is added here WITHOUT confirming, deliberately: `uic_addc` is for the
+# `u4` is added here WITHOUT confirming, deliberately: `uic_addc` is for the
 # ordinary working state and this scenario is about the state before it.
+#
+# A key of its own. This used to re-add `u3` -- already on u1's list from
+# scenario 1's request -- under the name "u3fresh", which only worked because
+# `add` silently renamed a listed key and attached an encryption half to it.
+# That is the replacement hole closed on 2026-11-30, and `add` refuses it now.
 # ---------------------------------------------------------------------------
 cd "$HERE/.." || exit 1
-CTX_HOME=$T/u1 $CTX add u3fresh \
-  "$(CTX_HOME=$T/u3 $CTX whoami | cut -f2)" >/dev/null 2>&1
-CWANT=$(CTX_HOME=$T/u1 $CTX fingerprint u3fresh 2>/dev/null | cut -f2)
+CTX_HOME=$T/u4 $CTX init u4 >/dev/null 2>&1
+CTX_HOME=$T/u1 $CTX add u4fresh \
+  "$(CTX_HOME=$T/u4 $CTX whoami | cut -f2)" >/dev/null 2>&1
+CWANT=$(CTX_HOME=$T/u1 $CTX fingerprint u4fresh 2>/dev/null | cut -f2)
 if [ -z "$CWANT" ]; then
   echo "ui-e2e: could not read the contact's word-pairs; fixture failure"
   exit 1
@@ -110,7 +116,7 @@ if [ "$CWRONG" = "$CWANT" ]; then
   exit 1
 fi
 cd "$RUN" || exit 1
-scenario confirmgate "http://127.0.0.1:$PORT" u3fresh "$CWANT" "$CWRONG"
+scenario confirmgate "http://127.0.0.1:$PORT" u4fresh "$CWANT" "$CWRONG"
 
 # ---------------------------------------------------------------------------
 # Scenario 2 and 3: the front door. `fa` has NO identity and never touches a

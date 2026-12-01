@@ -409,7 +409,12 @@ want "$T/krot2" "ARRIVAL UNRECORDED"
 wantno "$T/krot2" "OKAPIFENCE"
 
 echo "sealing to a contact with no encryption key is refused, not downgraded"
-addc $T/a legacy "$(CTX_HOME=$T/c $CTX whoami | cut -f2 | cut -d. -f1)"
+# A key of its own. This used to borrow carol's signing key, and the relay
+# block below then added carol's full token under "carol" -- which worked only
+# because `add` silently renamed a listed key and attached an encryption half
+# to it, the replacement hole closed on 2026-11-30.
+CTX_HOME=$T/leghome $CTX init legacy >/dev/null 2>&1
+addc $T/a legacy "$(CTX_HOME=$T/leghome $CTX whoami | cut -f2 | cut -d. -f1)"
 CTX_HOME=$T/a $CTX seal "$T/sb" --to legacy --out "$T/nope.ctxb" > "$T/leg" 2>&1; code legacy $? 1
 want "$T/leg" "no encryption key"
 if [ -f "$T/nope.ctxb" ]; then bad "wrote an envelope despite refusing"; else ok; fi
@@ -2301,9 +2306,15 @@ want "$T/up4" "added peer"
 CTX_HOME=$T/ua $CTX contacts > "$T/upc2" 2>&1
 want "$T/upc2" "peer"
 # And it lands by the same path `ctx add` uses, so the same refusal applies.
+# This check used to want "ok":true -- it pinned the key under a second name,
+# which renamed "peer" to "peer2" and moved any grant made to "peer" with it.
+# Refused since 2026-11-30, and the list is left as it was.
 curl -s -X POST "${H[@]}" \
   -d "{\"label\":\"$blab\",\"name\":\"peer2\",\"fingerprint\":\"$ufp\"}" "$U/api/pair" > "$T/up5" 2>&1
-want "$T/up5" '"ok":true'
+wantno "$T/up5" '"ok":true'
+want "$T/up5" "already on your list as peer"
+CTX_HOME=$T/ua $CTX contacts > "$T/upc3" 2>&1
+wantno "$T/upc3" "peer2"
 
 kill $UIPID $UAPID $UBPID 2>/dev/null
 wait 2>/dev/null
@@ -5019,6 +5030,118 @@ want   "$T/rd-22.txt" 'run 12\n  authorised : YES'
 if [ "$(grep -c '^  authorised : YES' "$T/rd-22.txt")" = "0" ]; then ok
 else bad "a context label wrote an authorised line of the frame"; fi
 
+echo "--- a listed contact's keys cannot be replaced by adding them again"
+# Reproduced 2026-11-30. `add_contact` refused an existing NAME under a new
+# signing key and nothing refused the mirror image: the victim's OWN signing
+# key presented with an attacker's encryption half, or under another name. An
+# agent called gage_pair_start with <victim sign>.<attacker box>, echoed the
+# pairs that call returned, and every later push to the victim was sealed to
+# the attacker -- the only trace was VERIFIED quietly becoming UNCONFIRMED.
+# `gage add` reached the same line. Each attempt below must be refused, leave
+# contacts.json byte-identical, and leave the victim reading VERIFIED.
+KR=$T/keyrep
+mkdir -p "$KR"
+CTX_HOME=$KR/me     $CTX init keyme     >/dev/null 2>&1
+CTX_HOME=$KR/victim $CTX init keyvictim >/dev/null 2>&1
+CTX_HOME=$KR/mal    $CTX init keymal    >/dev/null 2>&1
+KR_ME=$(CTX_HOME=$KR/me $CTX whoami | cut -f2)
+KR_V=$(CTX_HOME=$KR/victim $CTX whoami | cut -f2)
+KR_M=$(CTX_HOME=$KR/mal $CTX whoami | cut -f2)
+KR_VSIGN=${KR_V%%.*}
+KR_VBOX=${KR_V#*.}
+KR_MBOX=${KR_M#*.}
+KR_SWAP="$KR_VSIGN.$KR_MBOX"
+addc "$KR/me" victim "$KR_V"
+CTX_HOME=$KR/victim $CTX add keyme "$KR_ME" >/dev/null 2>&1
+printf 'signed by the victim\n' > "$KR/work.md"
+CTX_HOME=$KR/victim $CTX send --to keyme --subject keyrep --prompt "$KR/work.md" \
+  --out "$KR/b" >/dev/null 2>&1
+cp "$KR/me/contacts.json" "$KR/before.json"
+# Unchanged on disk, still VERIFIED, still sealing to the victim's own box key.
+kr_intact() { # kr_intact <label>
+  if cmp -s "$KR/before.json" "$KR/me/contacts.json"; then ok
+  else bad "$1: contacts.json changed"; fi
+  CTX_HOME=$KR/me $CTX open "$KR/b" > "$KR/open.txt" 2>&1
+  want "$KR/open.txt" "SENDER VERIFIED"
+  want "$KR/me/contacts.json" "$KR_VBOX"
+  wantno "$KR/me/contacts.json" "$KR_MBOX"
+}
+CTX_HOME=$KR/me $CTX open "$KR/b" > "$KR/open0.txt" 2>&1
+want "$KR/open0.txt" "SENDER VERIFIED"
+
+echo "  gage add: the victim's signing key with the attacker's encryption key"
+CTX_HOME=$KR/me $CTX add victim "$KR_SWAP" > "$KR/add-swap.txt" 2>&1
+code add-swap $? 1
+want "$KR/add-swap.txt" "different encryption key"
+want "$KR/add-swap.txt" "gage retire victim"
+kr_intact add-swap
+
+echo "  gage add: the victim's key under another name"
+CTX_HOME=$KR/me $CTX add mallory "$KR_V" > "$KR/add-ren.txt" 2>&1
+code add-rename $? 1
+want "$KR/add-ren.txt" "already on your list as victim"
+kr_intact add-rename
+
+echo "  gage add --reinstate is not a way round it"
+CTX_HOME=$KR/me $CTX add victim "$KR_SWAP" --reinstate > "$KR/add-rein.txt" 2>&1
+code add-reinstate $? 1
+kr_intact add-reinstate
+
+# The MCP route: pair_start on the attacker's token, then pair_confirm with
+# exactly the pairs pair_start returned -- the echo an agent can always make.
+kr_mcp() { # kr_mcp <label> <key> <name>
+  printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"gage_pair_start\",\"arguments\":{\"key\":\"$2\",\"name\":\"$3\"}}}" \
+    > "$KR/mcp1"
+  CTX_HOME=$KR/me $CTX mcp < "$KR/mcp1" > "$KR/mcp1.out" 2>/dev/null
+  local fp
+  fp=$(python3 -c "
+import json,sys
+for l in open(sys.argv[1]):
+    m=json.loads(l)
+    if m.get('id')==2: print(json.loads(m['result']['content'][0]['text'])['word_pairs'])
+" "$KR/mcp1.out")
+  [ -n "$fp" ] && ok || bad "$1: pair_start returned no word-pairs"
+  printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"gage_pair_start\",\"arguments\":{\"key\":\"$2\",\"name\":\"$3\"}}}" \
+    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"gage_pair_confirm\",\"arguments\":{\"pairing_id\":\"pair-1\",\"echo\":\"$fp\",\"name\":\"$3\"}}}" \
+    > "$KR/mcp2"
+  CTX_HOME=$KR/me $CTX mcp < "$KR/mcp2" > "$KR/mcp2.out" 2>/dev/null
+  python3 -c "
+import json,sys
+for l in open(sys.argv[1]):
+    m=json.loads(l)
+    if m.get('id')==3:
+        print('isError=%s' % m['result'].get('isError'))
+        print(m['result']['content'][0]['text'])
+" "$KR/mcp2.out" > "$KR/mcp-$1.txt"
+  want "$KR/mcp-$1.txt" "isError=True"
+  kr_intact "$1"
+}
+echo "  MCP pair_start/pair_confirm: the victim's signing key, attacker's encryption key"
+kr_mcp mcp-swap "$KR_SWAP" victim
+want "$KR/mcp-mcp-swap.txt" "different encryption key"
+echo "  MCP pair_start/pair_confirm: the victim's key under another name"
+kr_mcp mcp-rename "$KR_V" mallory
+want "$KR/mcp-mcp-rename.txt" "already on your list as victim"
+
+echo "  the legitimate re-add is untouched"
+CTX_HOME=$KR/me $CTX add victim "$KR_V" > "$KR/add-same.txt" 2>&1
+code add-same $? 0
+kr_intact add-same
+
+echo "  and the path the refusal names is real, and ends UNCONFIRMED"
+# A human who really means it: retire, then reinstate under the new halves.
+# Nothing carries the old confirmation across -- the comparison has to be
+# done again for the key now on file.
+CTX_HOME=$KR/me $CTX retire victim >/dev/null 2>&1
+CTX_HOME=$KR/me $CTX add victim "$KR_SWAP" --reinstate > "$KR/add-human.txt" 2>&1
+code add-human $? 0
+want "$KR/me/contacts.json" "$KR_MBOX"
+CTX_HOME=$KR/me $CTX open "$KR/b" > "$KR/open-human.txt" 2>&1
+want "$KR/open-human.txt" "SENDER ON YOUR LIST, UNCONFIRMED"
 
 echo "a good bundle exits 0"
 CTX_HOME=$T/b $CTX open "$T/b1" >/dev/null 2>&1; code good $? 0
