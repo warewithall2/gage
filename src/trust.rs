@@ -30,9 +30,18 @@
 //! Keyed by public key, not by handle. A handle is a label anybody can claim.
 
 use serde::{Deserialize, Serialize};
+
+use crate::identity::norm_key;
 use std::collections::BTreeMap;
 use std::fs;
 
+/// What `load` says after listing the entries a person has to remove.
+///
+/// Hand-editing is the remedy on purpose. A command that "cleaned" the file
+/// would have to decide which reading of a doubled contact was the real one,
+/// and that is exactly the decision an attacker set up for somebody else to
+/// make. A person can see which name they added and which they did not.
+const CONTACT_NONCANONICAL_RECOVERY: &str = "Refusing to continue, and nothing has been changed. gage never writes a key with whitespace in it; an entry like this is what a doctored `gage add` token filed before that was refused, and it can hold a second entry for someone already on your list that seals to whoever supplied it. Open the file, delete each entry listed above (and any `confirmed` record for the same key), then check with the person behind any contact you did not add yourself. Anything you sealed to such an entry may have been readable by someone else.";
 const CONTACT_PARSE_RECOVERY: &str = "Refusing to continue, and nothing has been changed. Every verdict this program prints is computed from this file, so reading it as an empty list would turn every contact you have confirmed into a stranger without saying so. Fix the file, or move it aside and re-add your contacts from a separate contacts backup, if you made one. `gage export-identity` does not include contacts.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,7 +351,7 @@ impl Contacts {
                 std::process::exit(2);
             }
         };
-        match serde_json::from_str(&raw) {
+        let c: Self = match serde_json::from_str(&raw) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!(
@@ -352,10 +361,95 @@ impl Contacts {
                 eprintln!("      {CONTACT_PARSE_RECOVERY}");
                 std::process::exit(2);
             }
+        };
+        // A list that parses but holds a key gage would never have written
+        // gets the same answer, for the same reason. Such an entry is what
+        // H1 left behind -- a second entry for a contact's own signing key,
+        // filed with whitespace after it, sealing to whoever supplied the
+        // encryption half -- and before the lookups agreed it was read as
+        // two different contacts at once. Reading it now would mean picking
+        // one of those readings for the person, and dropping or trimming it
+        // quietly would hide the one sign they had that something filed it.
+        // So: stop, name every entry, change nothing.
+        let bad = c.noncanonical_entries();
+        if !bad.is_empty() {
+            eprintln!(
+                "gage: your contact list at {} holds {} key(s) with whitespace in them:",
+                p.display(),
+                bad.len()
+            );
+            for b in &bad {
+                eprintln!("        {b}");
+            }
+            eprintln!("      {CONTACT_NONCANONICAL_RECOVERY}");
+            std::process::exit(2);
         }
+        c
+    }
+
+    /// Every key in this list that is not exactly as gage writes it, each
+    /// described for a person who is about to open the file and remove it.
+    ///
+    /// "Not as gage writes it" means whitespace anywhere in the string. That
+    /// is deliberately narrower than "not a valid key": the file has always
+    /// accepted any base64 a person typed, and a short or odd key on file
+    /// is not ambiguous. A key with whitespace in it is, because every lookup
+    /// trims, so it can only ever be read as some other entry -- or as a
+    /// second copy of one.
+    pub fn noncanonical_entries(&self) -> Vec<String> {
+        let bad = |k: &str| k.chars().any(char::is_whitespace);
+        let shown = |k: &str| format!("{k:?}");
+        let mut out = Vec::new();
+        for (k, n) in &self.keys {
+            if bad(k) {
+                out.push(format!("keys: {} (filed as {})", shown(k), shown(n)));
+            }
+        }
+        for (k, b) in &self.box_keys {
+            if bad(k) || bad(b) {
+                let who = self.keys.get(k).map(String::as_str).unwrap_or("?");
+                out.push(format!(
+                    "box_keys: {} -> {} (for {})",
+                    shown(k),
+                    shown(b),
+                    shown(who)
+                ));
+            }
+        }
+        for k in self.confirmed.keys().filter(|k| bad(k)) {
+            out.push(format!("confirmed: {}", shown(k)));
+        }
+        for (k, r) in &self.retired {
+            if bad(k) || r.replaced_by.as_deref().is_some_and(bad) {
+                out.push(format!("retired: {} (was {})", shown(k), shown(&r.name)));
+            }
+        }
+        for k in self.declined.keys().filter(|k| bad(k)) {
+            out.push(format!("declined: {}", shown(k)));
+        }
+        for (g, members) in &self.groups {
+            for m in members.iter().filter(|m| bad(m)) {
+                out.push(format!("groups: {} in {}", shown(m), shown(g)));
+            }
+        }
+        out
     }
 
     pub fn save(&self) -> std::io::Result<()> {
+        // The other end of the rule `load` enforces. Nothing in this program
+        // should be able to produce such an entry any more -- `add` refuses
+        // one and every other writer goes through `norm_key` -- so this is
+        // the backstop that keeps it true for a writer added later.
+        let bad = self.noncanonical_entries();
+        if !bad.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "refusing to write a contact list holding a key with whitespace in it: {}",
+                    bad.join("; ")
+                ),
+            ));
+        }
         let dir = crate::identity::home();
         fs::create_dir_all(&dir)?;
         atomic_contacts_write(
@@ -365,14 +459,25 @@ impl Contacts {
     }
 
     pub fn knows(&self, pubkey: &str) -> bool {
-        self.keys.contains_key(pubkey.trim())
+        self.keys.contains_key(norm_key(pubkey))
+    }
+
+    /// The encryption key on file for this signing key: the one lookup behind
+    /// `seal`, `push`, `fingerprint` and the viewer.
+    ///
+    /// Everything that reads `box_keys` reads it here, through the same
+    /// normalisation as `fingerprint_for`. H1 was those two disagreeing: the
+    /// words a person compared were read one way and the key mail was sealed
+    /// to was read the other.
+    pub fn box_key_for(&self, pubkey: &str) -> Option<&str> {
+        self.box_keys.get(norm_key(pubkey)).map(|s| s.as_str())
     }
 
     /// The fingerprint a person would be asked to compare for this key, over
     /// whatever halves of it this machine holds.
     pub fn fingerprint_for(&self, pubkey: &str) -> String {
-        let pubkey = pubkey.trim();
-        crate::words::fingerprint_of(pubkey, self.box_keys.get(pubkey).map(|s| s.as_str()))
+        let pubkey = norm_key(pubkey);
+        crate::words::fingerprint_of(pubkey, self.box_key_for(pubkey))
     }
 
     /// Has a human confirmed this key's word-pairs, and does what they
@@ -382,7 +487,7 @@ impl Contacts {
     /// confirmation is not a flag that stays true; it is a statement about a
     /// specific value, and when that value changes the statement expires.
     pub fn is_confirmed(&self, pubkey: &str) -> bool {
-        let pubkey = pubkey.trim();
+        let pubkey = norm_key(pubkey);
         match self.confirmed.get(pubkey) {
             Some(c) => c.covers == self.fingerprint_for(pubkey),
             None => false,
@@ -395,7 +500,7 @@ impl Contacts {
     /// "there is a record and it no longer applies", which is the case nobody
     /// would otherwise work out.
     pub fn stale_confirmation(&self, pubkey: &str) -> Option<&Confirmed> {
-        let pubkey = pubkey.trim();
+        let pubkey = norm_key(pubkey);
         self.confirmed
             .get(pubkey)
             .filter(|c| c.covers != self.fingerprint_for(pubkey))
@@ -415,6 +520,10 @@ impl Contacts {
         how: &str,
         seq: u64,
     ) -> Result<(), String> {
+        // Filed under the key as listed, never beside it: a record written
+        // under a padded spelling was how H1's shadow entry borrowed a
+        // confirmation it had never been given.
+        let pubkey = norm_key(pubkey);
         if !self.knows(pubkey) {
             return Err("that key is not on your list, so there is nothing to confirm.                         Add it first, then confirm it."
                 .to_string());
@@ -451,7 +560,8 @@ impl Contacts {
     /// list and refused" is not a state with a meaning, and silently removing
     /// a contact would be a far bigger act than this command's name suggests.
     pub fn decline(&mut self, pubkey: &str, seq: u64) -> Result<bool, String> {
-        if !crate::bundle::b64_decode_ok(pubkey) {
+        let pubkey = norm_key(pubkey);
+        if !crate::identity::key_half_is_canonical(pubkey) {
             return Err("that is not a valid key".to_string());
         }
         if let Some(n) = self.keys.get(pubkey) {
@@ -474,7 +584,7 @@ impl Contacts {
     }
 
     pub fn declined_record(&self, pubkey: &str) -> Option<&Declined> {
-        self.declined.get(pubkey.trim())
+        self.declined.get(norm_key(pubkey))
     }
 
     /// Is this string something a reader of yours would recognise as naming
@@ -510,12 +620,12 @@ impl Contacts {
                 .keys
                 .keys()
                 .chain(self.retired.keys())
-                .filter(|k| k.as_str() != except)
+                .filter(|k| k.as_str() != norm_key(except))
                 .any(|k| hit(&crate::words::label(k)))
     }
 
     pub fn name_for(&self, pubkey: &str) -> Option<&str> {
-        self.keys.get(pubkey.trim()).map(|s| s.as_str())
+        self.keys.get(norm_key(pubkey)).map(|s| s.as_str())
     }
 
     /// The name for a key whether it is live or retired. `name_for` stays
@@ -523,11 +633,11 @@ impl Contacts {
     /// is on your list at all.
     pub fn name_any(&self, pubkey: &str) -> Option<&str> {
         self.name_for(pubkey)
-            .or_else(|| self.retired.get(pubkey).map(|r| r.name.as_str()))
+            .or_else(|| self.retired.get(norm_key(pubkey)).map(|r| r.name.as_str()))
     }
 
     pub fn retired_record(&self, pubkey: &str) -> Option<&Retired> {
-        self.retired.get(pubkey.trim())
+        self.retired.get(norm_key(pubkey))
     }
 
     /// Trust for a key whose signature already checked out.
@@ -540,7 +650,7 @@ impl Contacts {
     /// one-second resolution cannot separate a witness from a retirement
     /// recorded in the same second. A counter can.
     pub fn verdict(&self, pubkey: &str, witnessed: Option<u64>) -> Trust {
-        let pubkey = pubkey.trim();
+        let pubkey = norm_key(pubkey);
         if self.knows(pubkey) {
             // On the list is two states, not one. See `Trust::Unconfirmed`:
             // every route onto `keys` can be driven by software, and only a
@@ -606,6 +716,7 @@ impl Contacts {
         compromised: bool,
         replaced_by: Option<String>,
     ) -> bool {
+        let pubkey = norm_key(pubkey);
         let Some(name) = self.keys.remove(pubkey) else {
             return false;
         };
@@ -798,15 +909,11 @@ fn add_with(
             .to_string());
     }
     let mut out: Vec<String> = Vec::new();
-    let (sign, boxpub) = crate::identity::split_key(key);
-    if !crate::bundle::b64_decode_ok(&sign) {
-        return Err("that signing key is not valid base64".to_string());
-    }
-    if let Some(b) = &boxpub
-        && !crate::bundle::b64_decode_ok(b)
-    {
-        return Err("that encryption key is not valid base64".to_string());
-    }
+    // Each half exactly as gage prints it, or refused (H1): this is the one
+    // place a key is filed from outside, so it is the one place that decides
+    // whether a spelling can reach the file. Every caller -- CLI, `gage
+    // pair`, MCP, the viewer, quickstart -- comes through here.
+    let (sign, boxpub) = crate::identity::split_key_to_file(key)?;
     let mut c = load();
     // Adding an existing name under a DIFFERENT key used to just overwrite
     // it, which is key rotation performed by accident and with no record:
@@ -847,7 +954,7 @@ fn add_with(
     // already exists: retire the key, then add it back with `--reinstate`,
     // which nothing an agent can reach is able to pass. It comes back
     // UNCONFIRMED, because nobody has compared the material now on file.
-    if let Some(held) = c.keys.get(&sign).cloned() {
+    if let Some(held) = c.name_for(&sign).map(str::to_string) {
         if held != name {
             return Err(format!(
                 "that key is already on your list as {held}. Adding it as {name} would \
@@ -857,8 +964,8 @@ fn add_with(
                  gage add {name} <key> --reinstate"
             ));
         }
-        match (c.box_keys.get(&sign), &boxpub) {
-            (Some(stored), Some(b)) if stored != b => {
+        match (c.box_key_for(&sign), &boxpub) {
+            (Some(stored), Some(b)) if stored != b.as_str() => {
                 return Err(format!(
                     "{name} is already on your list with a different encryption key. Adding \
                      this would replace it, so everything you seal to {name} from now on \
@@ -974,7 +1081,7 @@ fn add_with(
         // Signing-only token, encryption half already on file and kept: the
         // contact is sealable, and saying "verify only" would describe the
         // token rather than the contact.
-        None if c.box_keys.contains_key(&sign) => out.push(format!(
+        None if c.box_key_for(&sign).is_some() => out.push(format!(
             "added {name} (verify + encrypt -- the encryption key already on file is kept)"
         )),
         None => out.push(format!(
@@ -1388,6 +1495,90 @@ mod tests {
             let mut c = Contacts::default();
             assert!(c.decline(&format!("{NEWSIGN}{p}"), 5).unwrap());
             assert!(c.declined.contains_key(NEWSIGN));
+            // The lookups that used to disagree now give the same answer.
+            let c = victim_confirmed();
+            assert_eq!(c.box_key_for(&padded), Some(VBOX));
+            assert_eq!(c.fingerprint_for(&padded), fp_of(VSIGN, VBOX));
+            assert!(c.knows(&padded) && c.is_confirmed(&padded));
+        }
+    }
+
+    #[test]
+    fn h1_a_canonical_key_is_a_fixed_point_of_the_normalisation() {
+        // The stop rule in the brief: no existing contact may move.
+        for k in [VSIGN, VBOX, ABOX, NEWSIGN] {
+            assert_eq!(crate::identity::norm_key(k), k);
+            assert!(crate::identity::key_half_is_canonical(k));
+            let (s, b) = crate::identity::split_key(&format!("{k}.{VBOX}"));
+            assert_eq!((s.as_str(), b.as_deref()), (k, Some(VBOX)));
+            let (s, b) = crate::identity::split_key_to_file(&format!("{k}.{VBOX}")).unwrap();
+            assert_eq!((s.as_str(), b.as_deref()), (k, Some(VBOX)));
+        }
+        // Signing-only, and a token with nothing after the dot, as before.
+        assert_eq!(
+            crate::identity::split_key_to_file(VSIGN).unwrap(),
+            (VSIGN.to_string(), None)
+        );
+        assert!(crate::identity::split_key_to_file(&format!("{VSIGN}.")).is_err());
+        for p in PADS {
+            // Lookups canonicalise each half; filing refuses.
+            let t = format!("{VSIGN}{p}.{p}{VBOX}");
+            let (s, b) = crate::identity::split_key(&t);
+            assert_eq!((s.as_str(), b.as_deref()), (VSIGN, Some(VBOX)));
+            let e = crate::identity::split_key_to_file(&t).unwrap_err();
+            assert!(e.contains("whitespace"), "{e}");
+            assert!(!crate::identity::key_half_is_canonical(&format!(
+                "{VSIGN}{p}"
+            )));
+        }
+    }
+
+    #[test]
+    fn h1_a_list_holding_a_padded_key_is_named_and_never_written() {
+        // Canonical lists, including the odd-but-valid values the suite
+        // writes by hand, are clean: this rule is about whitespace only.
+        let mut c = victim_confirmed();
+        c.retired.insert(
+            NEWSIGN.into(),
+            Retired {
+                name: "pat".into(),
+                retired_at: "2026-10-15T00:00:00Z".into(),
+                replaced_by: Some("SOMEOTHERKEYENTIRELY".into()),
+                retired_seq: 0,
+                claimed_at: None,
+                compromised: false,
+            },
+        );
+        assert!(c.noncanonical_entries().is_empty());
+        for p in PADS {
+            // What H1 left on disk: the shadow entry and the confirmation it
+            // borrowed.
+            let shadow = format!("{VSIGN}{p}");
+            let mut c = victim_confirmed();
+            c.keys.insert(shadow.clone(), "mallory".into());
+            c.box_keys.insert(shadow.clone(), ABOX.into());
+            let rec = c.confirmed[VSIGN].clone();
+            c.confirmed.insert(shadow.clone(), rec);
+            let bad = c.noncanonical_entries();
+            assert_eq!(bad.len(), 3, "{bad:?}");
+            assert!(bad.iter().any(|b| b.contains("mallory")));
+            // `save` refuses before it touches any path, so this is safe to
+            // call without a fixture home.
+            let e = c.save().unwrap_err();
+            assert!(e.to_string().contains("whitespace"), "{e}");
+            // Padding inside a stored encryption key, or a group member, or a
+            // decline, is named too.
+            let mut c = victim_confirmed();
+            c.box_keys.insert(VSIGN.into(), format!("{VBOX}{p}"));
+            c.groups.insert("g".into(), vec![format!("{p}{NEWSIGN}")]);
+            c.declined.insert(
+                format!("{NEWSIGN}{p}"),
+                Declined {
+                    at: "x".into(),
+                    seq: 0,
+                },
+            );
+            assert_eq!(c.noncanonical_entries().len(), 3);
         }
     }
 

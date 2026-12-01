@@ -773,8 +773,7 @@ fn push_core(
         }
     };
     let boxpub = c
-        .box_keys
-        .get(&sign)
+        .box_key_for(&sign)
         .ok_or(format!("{to} has no encryption key on file; re-add them"))?;
     // Scan the thing being pushed. `outbound::send_bundle` scans what it is
     // about to build and `outbound.rs` opens with "There is one way out of
@@ -1325,7 +1324,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     let c = trust::Contacts::load();
                     match c.key_for_name(n) {
                         Some(k) => {
-                            let b = c.box_keys.get(&k).cloned();
+                            let b = c.box_key_for(&k).map(str::to_string);
                             if b.is_none() {
                                 // Said out loud rather than quietly showing
                                 // a narrower value as though it were the
@@ -1350,7 +1349,11 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                                 // kept, so these words cover the signing key
                                 // only -- which is honest for a key that can
                                 // no longer be sealed to anyway.
-                                (n.clone(), k.to_string(), c.box_keys.get(k).cloned())
+                                (
+                                    n.clone(),
+                                    k.to_string(),
+                                    c.box_key_for(k).map(str::to_string),
+                                )
                             }
                             None => return Err(format!("no contact named {n}").into()),
                         },
@@ -2075,7 +2078,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             // first. It prints the LABEL, which is one pair and is already
             // in `gage contacts` as the way to tell entries apart.
             println!("confirming {name} ({})", words::label(&key));
-            if c.box_keys.contains_key(&key) {
+            if c.box_key_for(&key).is_some() {
                 println!("  On their machine:  gage fingerprint");
             } else {
                 // No encryption key on file, so the value is over the signing
@@ -2149,7 +2152,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
                 .into());
             };
-            let Some(boxpub) = c.box_keys.get(&sign) else {
+            let Some(boxpub) = c.box_key_for(&sign) else {
                 return Err(format!(
                     "{to} has no encryption key on file. Get their current \
                      `gage whoami` token (signpub.boxpub) and re-add them."

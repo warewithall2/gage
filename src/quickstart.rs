@@ -312,4 +312,30 @@ mod tests {
         assert_eq!(parse_add("nonsense"), (None, None));
         assert_eq!(parse_add(""), (None, None));
     }
+
+    // H1: quickstart (and the viewer's paste box, which uses this same
+    // parser) cannot hand `add_contact` a padded half. It splits on
+    // whitespace, so padding inside the token cuts it: what comes out is the
+    // bare signing half, with no whitespace and none of the encryption half
+    // that followed the padding. `add_contact` then files it by the same rule
+    // as every other caller.
+    #[test]
+    fn h1_a_padded_token_comes_out_as_a_bare_signing_half() {
+        let (sign, boxpub) = K.split_once('.').unwrap();
+        for p in [" ", "\t", "\n"] {
+            for pasted in [
+                format!("gage add mallory {sign}{p}.{boxpub}"),
+                format!("gage add 'crisp beetle' {sign}{p}.{boxpub}"),
+                format!("{sign}{p}.{boxpub}"),
+            ] {
+                let (_, key) = parse_add(&pasted);
+                assert_eq!(key.as_deref(), Some(sign), "{pasted:?}");
+            }
+            // Padding after the dot leaves `sign.` with an empty encryption
+            // half, which the filing rule refuses outright.
+            let (_, key) = parse_add(&format!("gage add mallory {sign}.{p}{boxpub}"));
+            assert_eq!(key, Some(format!("{sign}.")));
+            assert!(crate::identity::split_key_to_file(&key.unwrap()).is_err());
+        }
+    }
 }
